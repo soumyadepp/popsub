@@ -144,7 +144,7 @@ Topic names in `subscribe` and `publish` are 1 to 120 bytes (the `file` backend'
 |---|---|---|
 | `register` | `username`, `password` | `registered`. Only when `server.allow_registration` is on. Usernames are 3 to 32 letters, digits, `_`, `.` or `-`; passwords at least 8 characters. Allowed before `auth`. |
 | `login` | `username`, `password` | `logged_in` with a JWT. Checked against the user store (Argon2id). Rate limited, see section 10. |
-| `auth` | `token`, optional `protocol`, optional `session_id`, optional `clean_start`, optional `hold_resumed` | `authenticated`. With `hold_resumed` the session's stored subscriptions are listed in `resumed` but left unattached (`held: true` in the reply): nothing is sent on one until the client subscribes to it. Must succeed before anything below is accepted. A bad token, an unsupported `protocol` or a bad `session_id` closes the connection. A `session_id` (1 to 128 characters, no control characters) makes the connection hold that durable session of the token's user; see section 5.4. |
+| `auth` | `token` (from `login`, or signed by a configured issuer; section 10), optional `protocol`, optional `session_id`, optional `clean_start`, optional `hold_resumed` | `authenticated`. With `hold_resumed` the session's stored subscriptions are listed in `resumed` but left unattached (`held: true` in the reply): nothing is sent on one until the client subscribes to it. Must succeed before anything below is accepted. A bad token, an unsupported `protocol` or a bad `session_id` closes the connection. A `session_id` (1 to 128 characters, no control characters) makes the connection hold that durable session of the token's user; see section 5.4. |
 | `subscribe` | `topic`, optional `from`, optional `group` | `subscribed`, then history, then live records. Requires subscribe permission. `from` is `"resume"` (the default: one past a durable session's stored cursor, otherwise no replay), `"new"`, `{"last": N}`, `{"since_ms": T}` or `{"seq": S}`. `storage_unavailable` if the log or session store can't be read, in which case the client is not subscribed. |
 | `unsubscribe` | `topic` | `unsubscribed`, even if the client wasn't subscribed. `storage_unavailable` if a durable session's stored subscription can't be removed. |
 | `publish` | `topic`, `payload`, optional `encoding`, optional `message_id`, optional `qos` (0 or 1) | `published` for QoS 1, nothing for QoS 0. A `qos` other than 0 or 1 is refused with `bad_request` and nothing is stored. `payload` is always a string: the text itself, or with `encoding: "base64"` the base64 of a body that isn't text. The server checks an encoded payload is valid base64 (`bad_request` otherwise), stores the string and its encoding unchanged, and never decodes it. Requires publish permission and is rate limited per user. A repeated `message_id` from the same user is stored and delivered once while the original is retained. If storage fails, either QoS gets `storage_unavailable`. Payloads over `server.max_payload_bytes` get `payload_too_large`, and a `message_id` must be 1 to 128 characters. |
@@ -388,6 +388,8 @@ Environment variables name a section and a key. Keys made of one word take a sin
 | `limits.max_lockout_secs` | `3600` | Each repeat lockout doubles, up to this |
 | `limits.registrations_per_hour` | `5` | Registration attempts per address, successful or not |
 | `limits.publish_per_second`, `limits.publish_burst` | `100`, `50` | Publishes per user, shared by all their connections |
+| `server.issuers` | none | `[[server.issuers]]` entries (`name`, `algorithm`, `public_key`) whose signed tokens `auth` accepts; config file only. See section 10 |
+| `server.max_token_secs` | `3600` | The longest an issuer's token may still have to live when it is used |
 | `limits.max_topics_per_user` | `100` | Topics one account may create; admins aren't limited, and `0` means no limit. See section 10 |
 
 Every `limits` value below 1 is treated as 1, so a limit can't be switched off by setting it to 0.
@@ -405,6 +407,9 @@ Every `limits` value below 1 is treated as 1, so a limit can't be switched off b
 **Tokens**
 
 - HS256 JWTs signed with `server.jwt_secret`, carrying the username, expiry and role. Refreshing keeps the role, and refuses users who have since been removed or disabled.
+- **Tokens from an application's backend.** Each `[[server.issuers]]` entry names an issuer, an algorithm (`EdDSA`, `ES256` or `RS256`) and its public key file. `auth` tries PopSub's own token first, then each issuer in order. An issuer's token must be signed with its key, carry its name as `iss`, a `sub` of 1 to 128 characters with no control characters, and an `exp` in the future (no leeway) and at most `server.max_token_secs` away (an hour by default), since nothing can revoke it earlier. Its `popsub` claim grants topic patterns: `{"subscribe": [...], "publish": [...]}`, at most 100, each checked like an admin grant. Other claims are ignored.
+- The user is `<issuer>:<sub>`, which no local account can be called, since local usernames can't contain `:`. It has no account: its grants are kept in memory from its token (`AuthService::register_issued`) until it expires, and pruned every minute. It is never an admin, its topic limit applies, and its durable sessions work like anyone's. A repeat `auth` on the same connection with a fresh token for the same user replaces the grants and the expiry; subscriptions the new grants don't allow are ended as after a revoke. Grants are per user, so the latest token on any of a user's connections applies to all of them.
+- Keys are read from files at startup. Fetching keys from a JWKS URL isn't supported yet.
 - Logging the auth service or its config never prints the secret or the admin password.
 
 **Personal data in logs and telemetry**
@@ -489,24 +494,23 @@ What stands between PopSub and production use by small applications and IoT devi
 
 **Small applications**
 
-1. **An application's backend can't issue tokens.** A web app wants its own server to give each signed-in user a short-lived PopSub token. Tokens come only from PopSub's own login, signed with one shared HS256 secret; there is no public-key or JWKS verification and no documented way for a backend to mint them.
-2. **No HTTP publish.** Serverless functions and scheduled jobs want to publish with one HTTP request instead of holding a WebSocket open. The only HTTP endpoints are `/healthz` and `/readyz`.
+1. **No HTTP publish.** Serverless functions and scheduled jobs want to publish with one HTTP request instead of holding a WebSocket open. The only HTTP endpoints are `/healthz` and `/readyz`.
 
 **IoT devices**
 
-3. **No MQTT.** Most devices speak MQTT over TCP; a WebSocket handshake, TLS, JSON and a login is heavy for a microcontroller. The topic syntax (`+`, `#`), QoS 0 and 1 and sessions already match MQTT's, so an MQTT listener could feed the same broker.
-4. **No last will or presence.** A device can't name a message to publish if it drops off, which is how dashboards learn it went offline.
-5. **No retained latest value.** A new subscriber can ask for `{"last": 1}`, but a device can't mark a message as the current state that every newcomer gets without asking.
-6. **Credentials don't suit devices.** Logging in again needs the password on the device; there are no client certificates and no long-lived per-device keys.
-7. **Bandwidth.** JSON frames, base64 for binary bodies and no WebSocket compression all cost on metered links.
+2. **No MQTT.** Most devices speak MQTT over TCP; a WebSocket handshake, TLS, JSON and a login is heavy for a microcontroller. The topic syntax (`+`, `#`), QoS 0 and 1 and sessions already match MQTT's, so an MQTT listener could feed the same broker.
+3. **No last will or presence.** A device can't name a message to publish if it drops off, which is how dashboards learn it went offline.
+4. **No retained latest value.** A new subscriber can ask for `{"last": 1}`, but a device can't mark a message as the current state that every newcomer gets without asking.
+5. **Credentials don't suit devices.** Logging in again needs the password on the device; there are no client certificates and no long-lived per-device keys.
+6. **Bandwidth.** JSON frames, base64 for binary bodies and no WebSocket compression all cost on metered links.
 
 **Running it**
 
-8. **Capacity is measured on one laptop only, and throughput isn't steady.** `docs/BENCHMARKS.md` has the numbers from `make bench`, before and after the 0.3.0 performance work and beside NATS and Mosquitto. The four limits the first run found (a disk sync per publish under the default retention, a log line per publish, fan-out holding the broker lock, and a sync per publish with `synced`) are fixed. What it shows now: with several busy topics or large payloads the same build gives a fast result or one about a third of it; 16 KiB payloads are slower than on every broker compared; a quiet topic's latency rises beside busy ones; and a flat-out fan-out to 1,000 subscribers drops connections on macOS when the kernel runs out of socket buffer space. Nothing is measured on Linux or over a real network.
-9. **Failure tests missing:** power loss, which killing the process does not simulate, and a consumer that never reads its socket until it hits the hard queue limit and is closed with `slow_consumer`, which is only unit tested. A subscriber that stops reading for a while is tested: it is paced from the log and catches up (section 14).
-10. **A renewed certificate needs a restart,** and there is no built-in ACME (Let's Encrypt).
-11. **Metrics are push only.** They go out over OTLP; there is no Prometheus endpoint to scrape.
-12. **No mobile or embedded clients** (Swift, Kotlin, C, MicroPython). For devices, MQTT (3) matters more.
+7. **Capacity is measured on one laptop only, and throughput isn't steady.** `docs/BENCHMARKS.md` has the numbers from `make bench`, before and after the 0.3.0 performance work and beside NATS and Mosquitto. The four limits the first run found (a disk sync per publish under the default retention, a log line per publish, fan-out holding the broker lock, and a sync per publish with `synced`) are fixed. What it shows now: with several busy topics or large payloads the same build gives a fast result or one about a third of it; 16 KiB payloads are slower than on every broker compared; a quiet topic's latency rises beside busy ones; and a flat-out fan-out to 1,000 subscribers drops connections on macOS when the kernel runs out of socket buffer space. Nothing is measured on Linux or over a real network.
+8. **Failure tests missing:** power loss, which killing the process does not simulate, and a consumer that never reads its socket until it hits the hard queue limit and is closed with `slow_consumer`, which is only unit tested. A subscriber that stops reading for a while is tested: it is paced from the log and catches up (section 14).
+9. **A renewed certificate needs a restart,** and there is no built-in ACME (Let's Encrypt).
+10. **Metrics are push only.** They go out over OTLP; there is no Prometheus endpoint to scrape.
+11. **No mobile or embedded clients** (Swift, Kotlin, C, MicroPython). For devices, MQTT (2) matters more.
 
 ## 13. Proposed direction
 

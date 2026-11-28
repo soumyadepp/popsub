@@ -25,5 +25,6 @@ pub use websocket::{RateLimiters, Server, registration_role};
 
 pub use popsub_auth::service::UserBuilder;
 pub use popsub_auth::{
-    AuthConfig, AuthService, FileUserStore, InMemoryUserStore, Role, TopicPermission, UserStore,
+    AuthConfig, AuthService, FileUserStore, InMemoryUserStore, Issuer, Role, TopicPermission,
+    UserStore,
 };

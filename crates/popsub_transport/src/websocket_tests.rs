@@ -3109,3 +3109,196 @@ async fn publishing_stops_creating_topics_at_the_limit() {
         assert_eq!(published["type"], "published", "{published}");
     }
 }
+
+/// An application backend's Ed25519 key pair, for signing issuer tokens.
+struct Backend {
+    /// The private key, for signing.
+    signing: jsonwebtoken::EncodingKey,
+    /// The issuer the server is configured with.
+    issuer: popsub_auth::Issuer,
+}
+
+impl Backend {
+    /// Generates a key pair for an issuer called `myapp`.
+    ///
+    /// Returns:
+    ///     The backend.
+    fn new() -> Self {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("generate a key");
+        Self {
+            signing: jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes())
+                .expect("signing key"),
+            issuer: popsub_auth::Issuer::from_pem(
+                "myapp",
+                "EdDSA",
+                pair.public_key_pem().as_bytes(),
+            )
+            .expect("issuer"),
+        }
+    }
+
+    /// Signs a token for a user, expiring in `secs` seconds.
+    ///
+    /// Args:
+    ///     sub: The user, as the application names them.
+    ///     secs: Seconds until the token expires.
+    ///     grants: The token's `popsub` claim.
+    ///
+    /// Returns:
+    ///     The encoded token.
+    fn token(&self, sub: &str, secs: i64, grants: serde_json::Value) -> String {
+        let exp = chrono::Utc::now().timestamp() + secs;
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+            &serde_json::json!({"iss": "myapp", "sub": sub, "exp": exp, "popsub": grants}),
+            &self.signing,
+        )
+        .expect("sign")
+    }
+}
+
+/// Starts a server that accepts tokens from one backend, with tokens living
+/// at most ten minutes.
+///
+/// Args:
+///     settings: The server's settings.
+///     backend: The backend whose tokens it accepts.
+///
+/// Returns:
+///     The server's address.
+async fn start_issuer_server(settings: &Settings, backend: &Backend) -> std::net::SocketAddr {
+    let issuer = backend.issuer.clone();
+    let (addr, _broker, _accepting) = start_server_on_with(
+        settings,
+        RateLimiters::default(),
+        Arc::new(MemoryStorage::new()),
+        Durability::None,
+        move |server| server.with_issuers(vec![issuer], 600),
+    )
+    .await;
+    addr
+}
+
+/// Checks that a user with a backend's token signs in as `<issuer>:<sub>`,
+/// may publish only where the token grants, and isn't an admin.
+#[tokio::test]
+async fn a_backend_token_signs_a_user_in_with_its_grants() {
+    let settings = Settings::default();
+    let backend = Backend::new();
+    let addr = start_issuer_server(&settings, &backend).await;
+    let mut ws = raw_connection(addr).await;
+    let token = backend.token(
+        "user-42",
+        300,
+        serde_json::json!({"subscribe": ["chat/#"], "publish": ["chat/#"]}),
+    );
+    let authenticated = request(
+        &mut ws,
+        serde_json::json!({"type": "auth", "id": 1, "token": token, "protocol": 1}),
+    )
+    .await;
+    assert_eq!(authenticated["type"], "authenticated", "{authenticated}");
+    let allowed = request(
+        &mut ws,
+        serde_json::json!({"type": "publish", "id": 2, "topic": "chat/room", "payload": "hi", "qos": 1}),
+    )
+    .await;
+    assert_eq!(allowed["type"], "published", "{allowed}");
+    let denied = request(
+        &mut ws,
+        serde_json::json!({"type": "publish", "id": 3, "topic": "elsewhere", "payload": "hi", "qos": 1}),
+    )
+    .await;
+    assert_eq!(denied["code"], "not_authorized", "{denied}");
+    let admin = request(&mut ws, serde_json::json!({"type": "list_users", "id": 4})).await;
+    assert_eq!(admin["code"], "forbidden", "{admin}");
+}
+
+/// Checks that a fresh token on the same connection replaces the user's
+/// grants and ends a subscription they no longer allow, and that a token for
+/// someone else is refused without closing the connection.
+#[tokio::test]
+async fn a_fresh_backend_token_replaces_the_grants() {
+    let settings = Settings::default();
+    let backend = Backend::new();
+    let addr = start_issuer_server(&settings, &backend).await;
+    let mut ws = raw_connection(addr).await;
+    let both = backend.token(
+        "user-42",
+        300,
+        serde_json::json!({"subscribe": ["chat/#", "inbox/user-42"]}),
+    );
+    request(
+        &mut ws,
+        serde_json::json!({"type": "auth", "id": 1, "token": both, "protocol": 1}),
+    )
+    .await;
+    let subscribed = request(
+        &mut ws,
+        serde_json::json!({"type": "subscribe", "id": 2, "topic": "chat/room"}),
+    )
+    .await;
+    assert_eq!(subscribed["type"], "subscribed", "{subscribed}");
+    let narrower = backend.token(
+        "user-42",
+        300,
+        serde_json::json!({"subscribe": ["inbox/user-42"]}),
+    );
+    send_json(
+        &mut ws,
+        serde_json::json!({"type": "auth", "id": 3, "token": narrower, "protocol": 1}),
+    )
+    .await;
+    let mut frames = Vec::new();
+    for _ in 0..2 {
+        frames.push(
+            serde_json::from_str::<serde_json::Value>(&next_text(&mut ws).await).expect("JSON"),
+        );
+    }
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "unsubscribed" && f["topic"] == "chat/room"),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "authenticated" && f["id"] == 3),
+        "{frames:?}"
+    );
+    let stranger = backend.token("user-7", 300, serde_json::json!({}));
+    let refused = request(
+        &mut ws,
+        serde_json::json!({"type": "auth", "id": 4, "token": stranger, "protocol": 1}),
+    )
+    .await;
+    assert_eq!(refused["code"], "auth_failed", "{refused}");
+    let still_open = request(
+        &mut ws,
+        serde_json::json!({"type": "subscribe", "id": 5, "topic": "inbox/user-42"}),
+    )
+    .await;
+    assert_eq!(still_open["type"], "subscribed", "{still_open}");
+}
+
+/// Checks that a backend token living longer than the server allows is
+/// refused, closing the connection with `auth_failed`.
+#[tokio::test]
+async fn a_backend_token_that_lives_too_long_is_refused() {
+    let settings = Settings::default();
+    let backend = Backend::new();
+    let addr = start_issuer_server(&settings, &backend).await;
+    let mut ws = raw_connection(addr).await;
+    let token = backend.token("user-42", 3600, serde_json::json!({}));
+    let refused = request(
+        &mut ws,
+        serde_json::json!({"type": "auth", "id": 1, "token": token, "protocol": 1}),
+    )
+    .await;
+    assert_eq!(refused["code"], "auth_failed", "{refused}");
+    assert_eq!(
+        next_close(&mut ws, Duration::from_secs(5)).await.0,
+        CloseCode::AuthFailed.code()
+    );
+}

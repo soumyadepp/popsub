@@ -81,6 +81,25 @@ pub struct ServerSettings {
     pub tls_cert: String,
     /// PEM file with the TLS private key for `tls_cert`.
     pub tls_key: String,
+    /// Application backends whose signed tokens are accepted, as
+    /// `[[server.issuers]]` entries. Only in the config file: the environment
+    /// source can't express a list of tables.
+    pub issuers: Vec<IssuerSettings>,
+    /// The longest an issuer's token may still have to live when it is used,
+    /// in seconds. Such a token can't be revoked before it expires.
+    pub max_token_secs: u64,
+}
+
+/// One `[[server.issuers]]` entry: an application backend whose tokens are
+/// accepted.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+pub struct IssuerSettings {
+    /// The `iss` its tokens carry, and the prefix of their usernames.
+    pub name: String,
+    /// `EdDSA`, `ES256` or `RS256`.
+    pub algorithm: String,
+    /// The PEM file holding its public key.
+    pub public_key: String,
 }
 
 impl Default for ServerSettings {
@@ -89,7 +108,8 @@ impl Default for ServerSettings {
     /// tokens, registration off, a ping every 30 seconds, a 90 second idle
     /// timeout, 1 MiB payloads, a 16 MiB outbound queue per connection, no
     /// trusted proxies, no PROXY protocol, no per-address connection limit,
-    /// no TLS and no health endpoints.
+    /// no TLS, no health endpoints, and no issuers, with an hour as the
+    /// longest an issuer's token may live.
     ///
     /// Returns:
     ///     The default `[server]` section.
@@ -113,6 +133,8 @@ impl Default for ServerSettings {
             health_address: String::new(),
             tls_cert: String::new(),
             tls_key: String::new(),
+            issuers: Vec::new(),
+            max_token_secs: 3600,
         }
     }
 }

@@ -712,7 +712,7 @@ impl Session {
     ///
     /// Args:
     ///     username: The user whose role changed.
-    async fn end_disallowed_subscriptions(&self, username: &str) {
+    pub(super) async fn end_disallowed_subscriptions(&self, username: &str) {
         let broker = &self.server.broker;
         let live = broker.with(|b| b.subscriptions_of_user(username));
         for (client_id, topic) in live {

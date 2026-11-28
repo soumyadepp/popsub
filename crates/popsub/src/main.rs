@@ -23,13 +23,13 @@ use telemetry::Telemetry;
 
 use clap::Parser;
 use popsub_broker::{Broker, LogSettings, SharedBroker};
-use popsub_config::{Settings, StorageBackend, StorageSettings, load_config};
+use popsub_config::{IssuerSettings, Settings, StorageBackend, StorageSettings, load_config};
 use popsub_protocol::CloseCode;
 use popsub_sdk::{Client, ClientConfig, Credentials, StartFrom};
 use popsub_storage::{Durability, FileStorage, MemoryStorage, Storage};
 use popsub_transport::{
-    FileUserStore, Health, InMemoryUserStore, RateLimiters, Server, ServerTls, TrustedProxies,
-    UserStore,
+    FileUserStore, Health, InMemoryUserStore, Issuer, RateLimiters, Server, ServerTls,
+    TrustedProxies, UserStore,
 };
 use tracing::{error, info, warn};
 
@@ -244,6 +244,7 @@ async fn run_server(
     }
     let addr = format!("{}:{}", config.server.host, config.server.port);
     let tls = open_tls(&config.server.tls_cert, &config.server.tls_key)?;
+    let issuers = open_issuers(&config.server.issuers)?;
     let storage = open_storage(&config.storage).await?;
     let durability = effective_durability(config.storage.backend, config.storage.durability);
     if durability != config.storage.durability {
@@ -291,6 +292,7 @@ async fn run_server(
         .with_rate_limiters(RateLimiters::from_settings(&config.limits))
         .with_trusted_proxies(proxies)
         .with_backup_dir(&config.storage.backup_path)
+        .with_issuers(issuers, config.server.max_token_secs)
         .with_max_topics_per_user(
             usize::try_from(config.limits.max_topics_per_user)
                 .ok()
@@ -455,6 +457,35 @@ fn open_tls(cert: &str, key: &str) -> Result<Option<ServerTls>, String> {
         }
         _ => Err("set both server.tls_cert and server.tls_key, or neither".to_string()),
     }
+}
+
+/// Loads the public key of every configured issuer.
+///
+/// Args:
+///     settings: The `[[server.issuers]]` entries.
+///
+/// Returns:
+///     The issuers, in the order configured.
+///
+/// Raises:
+///     String: When a key file can't be read, or an entry's name, algorithm
+///         or key isn't valid.
+fn open_issuers(settings: &[IssuerSettings]) -> Result<Vec<Issuer>, String> {
+    settings
+        .iter()
+        .map(|entry| {
+            let pem = std::fs::read(&entry.public_key).map_err(|e| {
+                format!(
+                    "can't read issuer {}'s key {}: {e}",
+                    entry.name, entry.public_key
+                )
+            })?;
+            let issuer = Issuer::from_pem(&entry.name, &entry.algorithm, &pem)
+                .map_err(|e| format!("can't load issuer {}: {e}", entry.name))?;
+            info!(issuer = %entry.name, algorithm = %entry.algorithm, "accepting tokens from an issuer");
+            Ok(issuer)
+        })
+        .collect()
 }
 
 /// Opens the user store that goes with the `[storage]` backend.

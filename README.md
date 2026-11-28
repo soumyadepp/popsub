@@ -315,6 +315,58 @@ To upgrade, read the release's "Upgrading from" notes in [`CHANGELOG.md`](CHANGE
 - A newer release always opens data written by an older one. The upgrade test opens data written by every release since 0.1.0.
 - An older release can't read data a newer one has written. To go back, restore the backup you took before upgrading.
 
+## Tokens from your backend
+
+Your app's backend can sign PopSub tokens for its own signed-in users, so they never need a PopSub password.
+
+1. Make a key pair. You need OpenSSL 3; the `openssl` that ships with macOS can't make Ed25519 keys, so use `brew install openssl` and its binary:
+
+   ```bash
+   openssl genpkey -algorithm ed25519 -out myapp.key
+   openssl pkey -in myapp.key -pubout -out myapp.pub.pem
+   ```
+
+2. Give PopSub the public key, in the config file:
+
+   ```toml
+   [[server.issuers]]
+   name = "myapp"
+   algorithm = "EdDSA"            # or ES256, RS256
+   public_key = "/etc/popsub/myapp.pub.pem"
+   ```
+
+3. Sign a short-lived token for each user. `popsub` says what they may use:
+
+   ```js
+   import { SignJWT, importPKCS8 } from "jose";
+
+   const key = await importPKCS8(privateKeyPem, "EdDSA");
+   const token = await new SignJWT({ popsub: { subscribe: ["chat/#", `inbox/${user.id}`], publish: ["chat/#"] } })
+     .setProtectedHeader({ alg: "EdDSA" })
+     .setIssuer("myapp")
+     .setSubject(user.id)
+     .setExpirationTime("15m")
+     .sign(key);
+   ```
+
+   ```python
+   import time
+   import jwt  # pip install "pyjwt[crypto]"
+
+   token = jwt.encode(
+       {"iss": "myapp", "sub": user_id, "exp": int(time.time()) + 15 * 60,
+        "popsub": {"subscribe": ["chat/#", f"inbox/{user_id}"], "publish": ["chat/#"]}},
+       private_key_pem,
+       algorithm="EdDSA",
+   )
+   ```
+
+4. Clients send it in `auth` like any token. Before it expires, send a fresh one on the same connection.
+
+- The user is `myapp:<sub>`. Its permissions come only from the token; it's never an admin.
+- A token can't be revoked before it expires, so PopSub refuses one that lives longer than `server.max_token_secs` (an hour by default). Keep them short.
+- A fresh token on the same connection replaces the grants, and ends subscriptions the new ones don't allow.
+
 ## Managing users
 
 Accounts live in `users.json` in the data directory (with the default `file` backend) and survive restarts. Manage them on a running server as an admin:
