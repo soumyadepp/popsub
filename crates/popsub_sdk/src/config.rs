@@ -1,11 +1,68 @@
 //! How a `Client` connects: where, as whom, and how it behaves when things go wrong.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
 
 use crate::error::Error;
+
+/// What a `TokenProvider` returns: a token, or why it couldn't get one.
+pub type TokenResult = Result<String, String>;
+
+/// A function that fetches a fresh token, such as from the application's
+/// own backend, which signs tokens for its signed-in users.
+///
+/// Clones share the same function. Two providers are equal only when they
+/// are clones of one another.
+#[derive(Clone)]
+pub struct TokenProvider(
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = TokenResult> + Send>> + Send + Sync>,
+);
+
+impl TokenProvider {
+    /// Fetches a token.
+    ///
+    /// Returns:
+    ///     A future of the token, or why it couldn't be had.
+    pub fn fetch(&self) -> Pin<Box<dyn Future<Output = TokenResult> + Send>> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for TokenProvider {
+    /// Writes a placeholder, since the function can't be printed.
+    ///
+    /// Args:
+    ///     f: The formatter to write to.
+    ///
+    /// Returns:
+    ///     The formatter's result.
+    ///
+    /// Raises:
+    ///     std::fmt::Error: When the formatter fails to write.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TokenProvider")
+    }
+}
+
+impl PartialEq for TokenProvider {
+    /// Compares by identity: equal when both share one function.
+    ///
+    /// Args:
+    ///     other: The other provider.
+    ///
+    /// Returns:
+    ///     True for clones of the same provider.
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TokenProvider {}
 
 /// How the client proves who it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +79,11 @@ pub enum Credentials {
     /// expires the client stops with `Error::Closed`, after emitting
     /// `Event::AuthExpiring`.
     Token(String),
+    /// A function the client calls for a fresh token: on every connection,
+    /// when the server warns the token is about to expire, and to reconnect
+    /// after it did expire. Use it with tokens the application's backend
+    /// signs, which are short-lived.
+    Provider(TokenProvider),
 }
 
 impl Credentials {
@@ -38,6 +100,37 @@ impl Credentials {
             username: username.into(),
             password: password.into(),
         }
+    }
+
+    /// Builds credentials that call `fetch` whenever the client needs a
+    /// token. A failure is reported like a failed connection: the client
+    /// retries with its reconnect policy.
+    ///
+    /// Args:
+    ///     fetch: Returns a future of a token, or of an error saying why
+    ///         there is none.
+    ///
+    /// Returns:
+    ///     The credentials.
+    ///
+    /// Example:
+    /// ```
+    /// use popsub_sdk::Credentials;
+    ///
+    /// let credentials = Credentials::provider(|| async {
+    ///     Ok::<_, String>("a token from your backend".to_string())
+    /// });
+    /// ```
+    pub fn provider<F, Fut, E>(fetch: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, E>> + Send + 'static,
+        E: std::fmt::Display,
+    {
+        Credentials::Provider(TokenProvider(Arc::new(move || {
+            let fetched = fetch();
+            Box::pin(async move { fetched.await.map_err(|e| e.to_string()) })
+        })))
     }
 }
 

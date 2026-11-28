@@ -55,7 +55,7 @@ use tokio_tungstenite::{
 };
 use tracing::{debug, info, warn};
 
-use crate::config::{AckMode, ClientConfig, Credentials};
+use crate::config::{AckMode, ClientConfig, Credentials, TokenResult};
 use crate::error::Error;
 use crate::message::{Event, Message};
 
@@ -312,6 +312,11 @@ pub(crate) struct Driver {
     silence: Duration,
     /// The TLS setup for `wss://` URLs, built once.
     tls: Connector,
+    /// Where a token the provider fetched in the background arrives, to
+    /// refresh the connection's token before it expires.
+    renewed: mpsc::UnboundedReceiver<TokenResult>,
+    /// The sending side of `renewed`, handed to each background fetch.
+    renew: mpsc::UnboundedSender<TokenResult>,
 }
 
 impl Driver {
@@ -333,7 +338,10 @@ impl Driver {
         events: broadcast::Sender<Event>,
         closed: Arc<OnceLock<Option<CloseCode>>>,
     ) -> Self {
+        let (renew, renewed) = mpsc::unbounded_channel();
         Self {
+            renewed,
+            renew,
             commands,
             acker,
             events,
@@ -429,13 +437,15 @@ impl Driver {
     ///
     /// Returns:
     ///     True to reconnect. An expired token only allows it with password
-    ///     credentials, which log in again.
+    ///     credentials, which log in again, or a token provider, which
+    ///     fetches a fresh token.
     fn should_reconnect(&self, code: Option<CloseCode>) -> bool {
         match code {
             None => true,
-            Some(CloseCode::TokenExpired) => {
-                matches!(self.config.credentials, Credentials::Password { .. })
-            }
+            Some(CloseCode::TokenExpired) => matches!(
+                self.config.credentials,
+                Credentials::Password { .. } | Credentials::Provider(_)
+            ),
             Some(code) => code.should_reconnect(),
         }
     }
@@ -526,6 +536,10 @@ impl Driver {
         .map_err(|e| retry(Error::Connect(e.to_string())))?;
         let token = match self.config.credentials.clone() {
             Credentials::Token(token) => token,
+            Credentials::Provider(provider) => provider
+                .fetch()
+                .await
+                .map_err(|e| retry(Error::Connect(format!("the token provider failed: {e}"))))?,
             Credentials::Password { username, password } => {
                 let id = self.take_id();
                 match self
@@ -670,12 +684,50 @@ impl Driver {
                         }
                     }
                 },
+                renewed = self.renewed.recv() => {
+                    if let Some(renewed) = renewed
+                        && self.reauth(&mut socket, renewed).await.is_err()
+                    {
+                        return Ending::Lost(None);
+                    }
+                }
                 _ = tokio::time::sleep_until(last_heard + self.silence) => {
                     warn!("no word from the server, reconnecting");
                     return Ending::Lost(None);
                 }
             }
         }
+    }
+
+    /// Sends a token the provider fetched in the background as a repeat
+    /// `auth`, which refreshes the connection's token. A failed fetch is
+    /// only logged: the connection then closes when the token expires, and
+    /// reconnecting fetches again.
+    ///
+    /// Args:
+    ///     socket: The connection.
+    ///     renewed: The fetched token, or why there is none.
+    ///
+    /// Raises:
+    ///     (): When the write fails.
+    async fn reauth(&mut self, socket: &mut Socket, renewed: TokenResult) -> Result<(), ()> {
+        let token = match renewed {
+            Ok(token) => token,
+            Err(e) => {
+                warn!(error = %e, "the token provider failed; the connection closes when its token expires");
+                return Ok(());
+            }
+        };
+        let id = self.take_id();
+        self.pending.insert(id, Pending::Reauth);
+        let auth = ClientMessage::Auth {
+            token,
+            protocol: Some(PROTOCOL_VERSION),
+            session_id: None,
+            clean_start: false,
+            hold_resumed: false,
+        };
+        send(socket, Some(id), auth).await
     }
 
     /// Restores state on a new connection: resubscribes, resends
@@ -1224,17 +1276,24 @@ impl Driver {
             }
             ServerMessage::AuthExpiring { expires_at_ms } => {
                 let _ = self.events.send(Event::AuthExpiring { expires_at_ms });
-                if let Credentials::Password { username, password } =
-                    self.config.credentials.clone()
-                {
-                    let id = self.take_id();
-                    self.pending.insert(id, Pending::Relogin);
-                    send(
-                        socket,
-                        Some(id),
-                        ClientMessage::Login { username, password },
-                    )
-                    .await?;
+                match self.config.credentials.clone() {
+                    Credentials::Password { username, password } => {
+                        let id = self.take_id();
+                        self.pending.insert(id, Pending::Relogin);
+                        send(
+                            socket,
+                            Some(id),
+                            ClientMessage::Login { username, password },
+                        )
+                        .await?;
+                    }
+                    Credentials::Provider(provider) => {
+                        let renew = self.renew.clone();
+                        tokio::spawn(async move {
+                            let _ = renew.send(provider.fetch().await);
+                        });
+                    }
+                    Credentials::Token(_) => {}
                 }
             }
             ServerMessage::LoggedIn { token } => {

@@ -17,6 +17,7 @@ Each release lists what changed for people running the server and people using a
 
 ### Client libraries
 
+- The Rust client signs in with tokens your backend issues: `Credentials::provider` takes an async function that returns a fresh token. The client calls it on every connection, and when the server warns the token is about to expire, and reconnects after a `token_expired` close instead of stopping.
 - The TypeScript, Python and Go clients know the `topic_limit_reached` error code.
 - `admin.backup()` (`Backup` in Go) in the Rust, TypeScript, Python and Go clients. Each knows the two new error codes.
 

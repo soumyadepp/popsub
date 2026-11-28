@@ -7,7 +7,7 @@ The Rust client library. `Client` keeps a connection to a PopSub server and hand
 - `src/client.rs`: `Client`, the cheap-to-clone handle. Every call is a `Command` sent to the driver, with a `request_timeout`.
 - `src/driver.rs`: the driver task that owns the WebSocket. `run` loops connect, serve, reconnect; `connect` logs in and authenticates; `serve` reads frames and commands; `restore` resubscribes and resends after a reconnect; `deliver` deduplicates and acknowledges.
 - `src/admin.rs`: `Admin`, from `Client::admin`, one method per admin request. They go through `Command::Request`, which is never queued while disconnected and never resent: a disconnect fails it with `Error::Connect`, because the server may or may not have carried it out.
-- `src/config.rs`: `ClientConfig`, `Credentials`, `AckMode`, `ReconnectPolicy`.
+- `src/config.rs`: `ClientConfig`, `Credentials` (password, token, or a `TokenProvider` from `Credentials::provider`), `AckMode`, `ReconnectPolicy`.
 - `src/message.rs`: `Message`, `Subscription` (unsubscribes on drop), `Event`.
 - `src/error.rs`: `Error` and `is_temporary`.
 - `src/tests.rs`: tests against a real server built from the workspace crates (in-memory, and file storage for the restart test).
@@ -26,7 +26,8 @@ The Rust client library. `Client` keeps a connection to a PopSub server and hand
 - `wss://` goes through `tls_connector`: rustls with `ring`, the public web roots from `webpki-roots`, plus `ClientConfig::add_root_certificates_pem`. Always pass explicit providers to rustls (`builder_with_provider`); never rely on a process-wide default, which panics if two crypto backends end up compiled in.
 - A wildcard subscription is a `Pattern`; topics the server joins for it are `Topic`s with `owner` set, adopted on `subscribed` (or on a message for an untracked topic). `release` drops a pattern with its topics. `restore` resubscribes topics first, then patterns from `Seq(1)`.
 - A shared subscription's `Topic` has `group` set: duplicates are found with `seen`, never `next_expected`, and `restore` rejoins it with `Resume` and the group whether or not it was "resumed".
-- Close codes decide reconnection: `CloseCode::should_reconnect`, except that `TokenExpired` reconnects only with password credentials.
+- Close codes decide reconnection: `CloseCode::should_reconnect`, except that `TokenExpired` reconnects only with password credentials or a token provider.
+- A token provider is called in `connect` (a failure is a retryable connect failure) and, on `auth_expiring`, in a spawned task whose result comes back on `renewed`; `serve` selects on it and `reauth` sends the repeat `auth`. Never await the provider in the connection loop itself: a slow backend would stall deliveries.
 - A full subscription buffer blocks the driver, which stops reading the socket; the server's backpressure then paces this connection. That is deliberate.
 
 ## Gaps

@@ -1876,7 +1876,9 @@ name = "popsub_sdk"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "futures-util",
+ "jsonwebtoken",
  "popsub_broker",
  "popsub_config",
  "popsub_protocol",

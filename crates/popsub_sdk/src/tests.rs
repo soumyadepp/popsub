@@ -57,6 +57,29 @@ impl TestServer {
         port: u16,
         tls: Option<popsub_transport::ServerTls>,
     ) -> TestServer {
+        Self::start_issuing(settings, storage, port, tls, None).await
+    }
+
+    /// Starts a server on a port, serving `wss://` when given a certificate
+    /// and accepting an issuer's tokens when given one.
+    ///
+    /// Args:
+    ///     settings: Its settings.
+    ///     storage: Where it keeps topic logs and sessions.
+    ///     port: The port, or 0 for any free one.
+    ///     tls: The certificate and key, if any.
+    ///     issuer: The issuer whose tokens it accepts, living at most ten
+    ///         minutes, if any.
+    ///
+    /// Returns:
+    ///     The running server.
+    async fn start_issuing(
+        settings: &Settings,
+        storage: Arc<dyn Storage>,
+        port: u16,
+        tls: Option<popsub_transport::ServerTls>,
+        issuer: Option<popsub_transport::Issuer>,
+    ) -> TestServer {
         let broker = SharedBroker::new(
             Broker::new(settings.broker.clone()),
             storage,
@@ -74,6 +97,9 @@ impl TestServer {
         let mut server = Server::from_settings(broker.clone(), &settings.server).await;
         if let Some(tls) = tls {
             server = server.with_tls(tls);
+        }
+        if let Some(issuer) = issuer {
+            server = server.with_issuers(vec![issuer], 600);
         }
         let accepting = tokio::spawn(server.serve(listener));
         TestServer {
@@ -850,4 +876,193 @@ async fn a_replaced_wildcard_subscription_keeps_its_topics() {
         (second.topic.as_str(), second.seq, second.payload.as_str()),
         ("orders/eu", 2, "second")
     );
+}
+
+/// An application backend's Ed25519 key pair, for signing tokens in tests.
+struct Signer {
+    /// The private key.
+    key: jsonwebtoken::EncodingKey,
+    /// The issuer a server is configured with.
+    issuer: popsub_transport::Issuer,
+}
+
+impl Signer {
+    /// Generates a key pair for an issuer called `myapp`.
+    ///
+    /// Returns:
+    ///     The signer.
+    fn new() -> Self {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("generate a key");
+        Self {
+            key: jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes())
+                .expect("signing key"),
+            issuer: popsub_transport::Issuer::from_pem(
+                "myapp",
+                "EdDSA",
+                pair.public_key_pem().as_bytes(),
+            )
+            .expect("issuer"),
+        }
+    }
+
+    /// Signs a token for `user-1`.
+    ///
+    /// Args:
+    ///     secs: Seconds until it expires.
+    ///     subscribe: The topic patterns it may subscribe to.
+    ///
+    /// Returns:
+    ///     The encoded token.
+    fn token(&self, secs: i64, subscribe: &[&str]) -> String {
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+            &serde_json::json!({
+                "iss": "myapp",
+                "sub": "user-1",
+                "exp": chrono::Utc::now().timestamp() + secs,
+                "popsub": {"subscribe": subscribe},
+            }),
+            &self.key,
+        )
+        .expect("sign")
+    }
+}
+
+/// Builds a client configuration whose token provider hands out `tokens` in
+/// order, then the last one again, counting how often it was asked.
+///
+/// Args:
+///     server: The server.
+///     tokens: The tokens.
+///     calls: Counts the provider's calls.
+///
+/// Returns:
+///     The configuration.
+fn provider_config(
+    server: &TestServer,
+    tokens: Vec<Result<String, String>>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+) -> ClientConfig {
+    let tokens = Arc::new(tokens);
+    let credentials = Credentials::provider(move || {
+        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let token = tokens[n.min(tokens.len() - 1)].clone();
+        async move { token }
+    });
+    ClientConfig {
+        credentials,
+        ..server.config()
+    }
+}
+
+/// Starts a server on a free port with in-memory storage that accepts a
+/// signer's tokens.
+///
+/// Args:
+///     signer: The signer.
+///
+/// Returns:
+///     The running server.
+async fn issuing_server(signer: &Signer) -> TestServer {
+    TestServer::start_issuing(
+        &Settings::default(),
+        Arc::new(MemoryStorage::new()),
+        0,
+        None,
+        Some(signer.issuer.clone()),
+    )
+    .await
+}
+
+/// Checks that a client with a token provider fetches a fresh token when
+/// the server warns the first is about to expire, refreshes it on the same
+/// connection, and keeps receiving. The first token expires in 61 seconds,
+/// so the warning comes about a second in.
+#[tokio::test]
+async fn a_token_provider_renews_before_expiry() {
+    let signer = Signer::new();
+    let server = issuing_server(&signer).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tokens = vec![
+        Ok(signer.token(61, &["chat/#"])),
+        Ok(signer.token(300, &["chat/#"])),
+    ];
+    let client = Client::connect(provider_config(&server, tokens, calls.clone()))
+        .await
+        .expect("connect");
+    let mut events = client.events();
+    let mut chat = client
+        .subscribe("chat/room", StartFrom::New)
+        .await
+        .expect("subscribe");
+    wait_for_event(&mut events, |e| matches!(e, Event::AuthRefreshed)).await;
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    server
+        .broker
+        .publish(
+            "chat/room",
+            popsub_storage::NewRecord {
+                message_id: String::new(),
+                publisher: "admin".to_string(),
+                payload: "after".to_string(),
+                encoding: None,
+                qos: 0,
+                published_at_ms: 0,
+            },
+        )
+        .await
+        .expect("publish");
+    assert_eq!(next(&mut chat).await.payload, "after");
+}
+
+/// Checks that a client with a token provider asks it again to reconnect:
+/// the second token grants a topic the first doesn't, and subscribing to it
+/// only works after the reconnect.
+#[tokio::test]
+async fn a_token_provider_is_asked_again_to_reconnect() {
+    let signer = Signer::new();
+    let server = issuing_server(&signer).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tokens = vec![
+        Ok(signer.token(300, &["chat/#"])),
+        Ok(signer.token(300, &["chat/#", "news/#"])),
+    ];
+    let client = Client::connect(provider_config(&server, tokens, calls.clone()))
+        .await
+        .expect("connect");
+    let mut events = client.events();
+    assert!(
+        client
+            .subscribe("news/today", StartFrom::New)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.broker.close_all(CloseCode::GoingAway), 1);
+    wait_for_event(&mut events, |e| matches!(e, Event::Connected { .. })).await;
+    client
+        .subscribe("news/today", StartFrom::New)
+        .await
+        .expect("subscribe with the fresh token");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// Checks that a token provider that fails is retried like a failed
+/// connection, and the client connects once it returns a token.
+#[tokio::test]
+async fn a_failing_token_provider_is_retried() {
+    let signer = Signer::new();
+    let server = issuing_server(&signer).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tokens = vec![
+        Err("the backend is down".to_string()),
+        Ok(signer.token(300, &["chat/#"])),
+    ];
+    let client = Client::connect(provider_config(&server, tokens, calls.clone()))
+        .await
+        .expect("connect after a retry");
+    client
+        .subscribe("chat/room", StartFrom::New)
+        .await
+        .expect("subscribe");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
