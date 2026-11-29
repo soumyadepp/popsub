@@ -22,7 +22,7 @@ docker run -d --name popsub --restart unless-stopped \
   -p 8080:8080 -v popsub-data:/data -v popsub-backups:/backups \
   -e SERVER__JWT_SECRET="$(openssl rand -hex 32)" \
   -e SERVER_PASSWORD=choose-an-admin-password \
-  ghcr.io/soumyadepp/popsub:0.2
+  ghcr.io/soumyadepp/popsub:0.4
 ```
 
 - The **`/data` volume** keeps messages, sessions and accounts across container restarts.
