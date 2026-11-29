@@ -68,7 +68,7 @@ From section 12 of the design doc, most important first.
 
 ### For running it
 
-7. Capacity is measured on one laptop only. The [performance page](/run/performance/) compares PopSub with Centrifugo, Soketi, NATS and Mosquitto and lists where it loses: large messages, confirmed publishing across many topics against Centrifugo, steadiness with several busy topics, and memory against Soketi and Mosquitto.
+7. Capacity is measured on one laptop only. The [performance page](/run/performance/) compares PopSub with Centrifugo, Soketi, NATS and Mosquitto and lists where it loses: large messages, a quiet topic's latency beside busy ones, raw speed against NATS core, and memory against Soketi and Mosquitto.
 8. Power loss and consumers that never read aren't covered by tests yet.
 9. A renewed TLS certificate needs a restart.
 10. Metrics are pushed over OTLP. There's no Prometheus endpoint.
