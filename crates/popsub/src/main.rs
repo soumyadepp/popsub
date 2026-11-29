@@ -2,8 +2,9 @@
 //!
 //! The `server` subcommand loads settings, opens the configured storage
 //! backend, builds the broker, spawns its QoS 1 retry, retention and session
-//! expiry loops, serves the health endpoints when configured, and runs the
-//! WebSocket server until Ctrl+C or `SIGTERM`. The `client`
+//! expiry loops, serves the health endpoints and HTTP publish when
+//! configured, and runs the WebSocket server until Ctrl+C or `SIGTERM`. The
+//! `client`
 //! subcommand runs a short demo session (connect, subscribe, publish)
 //! against a running server with the SDK (`popsub_sdk`), for smoke tests.
 //! The `users` subcommands manage accounts on a running server (see `users`).
@@ -28,7 +29,7 @@ use popsub_protocol::CloseCode;
 use popsub_sdk::{Client, ClientConfig, Credentials, StartFrom};
 use popsub_storage::{Durability, FileStorage, MemoryStorage, Storage};
 use popsub_transport::{
-    FileUserStore, Health, InMemoryUserStore, Issuer, RateLimiters, Server, ServerTls,
+    FileUserStore, Health, HttpPublish, InMemoryUserStore, Issuer, RateLimiters, Server, ServerTls,
     TrustedProxies, UserStore,
 };
 use tracing::{error, info, warn};
@@ -202,6 +203,7 @@ async fn start_server() -> ExitCode {
 /// the backend can't provide), spawns the QoS 1 retry, retention and session
 /// expiry loops,
 /// serves `/healthz` and `/readyz` on `server.health_address` when set,
+/// serves `POST /v1/publish` on `server.http_address` when set,
 /// and serves on `host:port` until Ctrl+C or `SIGTERM`. On either,
 /// `/readyz` turns to 503 and every client is sent a `going_away` close
 /// frame before the process exits.
@@ -222,7 +224,8 @@ async fn start_server() -> ExitCode {
 ///         read or parsed.
 ///     String: When `storage.durability` is stronger than the backend provides.
 ///     String: When a `storage.topic_retention` pattern is malformed.
-///     String: When `host:port` or `server.health_address` can't be bound,
+///     String: When `host:port`, `server.health_address` or
+///         `server.http_address` can't be bound,
 ///         with the underlying I/O error.
 async fn run_server(
     config: Settings,
@@ -310,6 +313,16 @@ async fn run_server(
                 .await
                 .map_err(|e| format!("can't serve health checks on {health_addr}: {e}"))?;
             Some(AbortOnDrop(tokio::spawn(health.clone().serve(listener))))
+        }
+    };
+    let _http_task = match config.server.http_address.as_str() {
+        "" => None,
+        http_addr => {
+            let listener = tokio::net::TcpListener::bind(http_addr)
+                .await
+                .map_err(|e| format!("can't serve HTTP publish on {http_addr}: {e}"))?;
+            let endpoint = HttpPublish::new(server.clone());
+            Some(AbortOnDrop(tokio::spawn(endpoint.serve(listener))))
         }
     };
 

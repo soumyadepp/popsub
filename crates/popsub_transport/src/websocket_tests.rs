@@ -3111,11 +3111,11 @@ async fn publishing_stops_creating_topics_at_the_limit() {
 }
 
 /// An application backend's Ed25519 key pair, for signing issuer tokens.
-struct Backend {
+pub(crate) struct Backend {
     /// The private key, for signing.
     signing: jsonwebtoken::EncodingKey,
     /// The issuer the server is configured with.
-    issuer: popsub_auth::Issuer,
+    pub(crate) issuer: popsub_auth::Issuer,
 }
 
 impl Backend {
@@ -3123,7 +3123,7 @@ impl Backend {
     ///
     /// Returns:
     ///     The backend.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("generate a key");
         Self {
             signing: jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes())
@@ -3146,7 +3146,7 @@ impl Backend {
     ///
     /// Returns:
     ///     The encoded token.
-    fn token(&self, sub: &str, secs: i64, grants: serde_json::Value) -> String {
+    pub(crate) fn token(&self, sub: &str, secs: i64, grants: serde_json::Value) -> String {
         let exp = chrono::Utc::now().timestamp() + secs;
         jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
@@ -3308,7 +3308,7 @@ async fn a_backend_token_that_lives_too_long_is_refused() {
 /// grant is revoked.
 #[tokio::test]
 async fn a_publish_check_without_memory_reads_the_account_each_time() {
-    use crate::websocket::publish::PublishRequest;
+    use crate::websocket::publish::{PublishRequest, Publisher};
     use popsub_auth::{AuthConfig, AuthService, Role, TopicPermission};
 
     let auth = Arc::new(AuthService::new(AuthConfig::new("test-secret")).await);
@@ -3341,7 +3341,7 @@ async fn a_publish_check_without_memory_reads_the_account_each_time() {
     };
 
     let accepted = server
-        .check_publish("test", "ines", request(), None)
+        .check_publish("test", Publisher::Account("ines"), request(), None)
         .await
         .expect("an allowed publish is accepted");
     assert_eq!(accepted.topic, "news/today");
@@ -3362,7 +3362,7 @@ async fn a_publish_check_without_memory_reads_the_account_each_time() {
     .await
     .expect("the role is changed");
     let refused = server
-        .check_publish("test", "ines", request(), None)
+        .check_publish("test", Publisher::Account("ines"), request(), None)
         .await
         .err()
         .expect("a revoked publish is refused");

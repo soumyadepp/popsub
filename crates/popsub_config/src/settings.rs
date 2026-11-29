@@ -76,6 +76,10 @@ pub struct ServerSettings {
     /// Where to serve `/healthz` and `/readyz` over plain HTTP, such as
     /// `127.0.0.1:9091`. Empty (the default) serves neither.
     pub health_address: String,
+    /// Where to serve `POST /v1/publish`, such as `127.0.0.1:8081`, over
+    /// TLS when `tls_cert` and `tls_key` are set. Empty (the default)
+    /// serves nothing.
+    pub http_address: String,
     /// PEM file with the TLS certificate chain, leaf first. Set it with
     /// `tls_key` to serve `wss://`; both empty (the default) serves `ws://`.
     pub tls_cert: String,
@@ -131,6 +135,7 @@ impl Default for ServerSettings {
             max_connections_per_address: 0,
             proxy_protocol: false,
             health_address: String::new(),
+            http_address: String::new(),
             tls_cert: String::new(),
             tls_key: String::new(),
             issuers: Vec::new(),
