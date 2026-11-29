@@ -1,7 +1,7 @@
 ---
 /**
- * When to use PopSub, what protects a single server, and when to use something else, in the
- * README's own terms.
+ * What PopSub is for, and one line pointing at what it doesn't do yet, in the README's own
+ * terms.
  */
 ---
 
@@ -14,23 +14,11 @@
       <li>Connecting browsers, phones, services and workers written in different languages.</li>
     </ul>
   </section>
-  <section class="panel safe">
-    <h3>Running one server</h3>
-    <ul>
-      <li>A message is written to its topic's log, with a checksum, before anyone receives it.</li>
-      <li>You can take a <a href="/run/backups-and-upgrades/">backup while it runs</a> and restore it by copying a folder back.</li>
-      <li>A test opens data written by every earlier release, so upgrades keep your messages.</li>
-    </ul>
-  </section>
-  <section class="panel elsewhere">
-    <h3>Look elsewhere for</h3>
-    <ul>
-      <li>More than one server, for redundancy or throughput: Centrifugo, NATS JetStream or Kafka.</li>
-      <li>Presence (who's online). PopSub doesn't have it yet.</li>
-      <li>A stable API. PopSub is 0.x, and the <a href="https://github.com/soumyadepp/popsub/blob/main/docs/DESIGN.md#12-known-gaps-in-priority-order">known gaps</a> are listed in priority order.</li>
-    </ul>
-  </section>
 </div>
+<p class="elsewhere not-content">
+  Need more than one server? Use Centrifugo or a hosted service. Everything PopSub doesn't do yet
+  is in the <a href="/help/status-and-comparisons/#whats-missing">known gaps</a>.
+</p>
 <style>
   .panels {
     display: grid;
@@ -44,7 +32,10 @@
     background: var(--pop-panel);
   }
   .elsewhere {
-    background: var(--pop-bg);
+    margin: 1rem 0 0;
+    color: var(--pop-muted);
+    font-size: var(--sl-text-sm);
+    text-align: center;
   }
   h3 {
     margin: 0 0 0.85rem;
