@@ -1,0 +1,76 @@
+---
+title: Switching from Pusher
+description: Move a Pusher Channels app to PopSub. What each Pusher idea becomes, what you gain, what isn't there yet, and the steps in order.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+<p class="lede">
+  Pusher delivers a message to whoever is connected when it's sent. PopSub also writes it to the
+  topic's log, so a user who was offline gets it when they reconnect.
+</p>
+
+## What changes for your users
+
+A user whose phone loses signal, or whose laptop goes to sleep, gets the messages they missed,
+in order, when they reconnect. Pages can also load recent messages when they open, without a
+separate query to your database. You run PopSub on your own machine, so you don't pay per message
+or per connection.
+
+## Each Pusher idea in PopSub
+
+| Pusher | PopSub |
+|---|---|
+| An app | A PopSub server |
+| A channel, such as `private-orders` | A topic, such as `orders` or `orders/42`. Topics appear when first published to |
+| An event name on a channel | Part of the topic (`orders/42/shipped`) or a field in the message |
+| A private channel, signed by your auth endpoint | A token your backend signs, listing the topics the user may read and write |
+| Client events (`client-*`) | A `publish` grant in the user's token |
+| Triggering from your server | Publishing from your backend with a client library |
+| `channel.bind(...)` | `for await (const message of subscription)` |
+| A user reconnects and misses what happened | A session name: the client resumes from where it left off |
+
+## What isn't there yet
+
+<Aside type="caution" title="Check these before you start">
+  - Presence channels (who's online) aren't built yet.
+  - There's no HTTP API for publishing. Your backend publishes with a client library instead,
+    in TypeScript, Python, Go or Rust.
+  - There are no webhooks for channels becoming occupied or vacated.
+  - PopSub runs on one server. You can back it up while it runs.
+</Aside>
+
+## The steps
+
+1. Run a PopSub server. [Deploy to a server](/run/deployment/) covers Docker, TLS and health
+   checks.
+2. Make a key pair and add your backend as an issuer, as in
+   [Tokens from your backend](/run/backend-tokens/).
+3. Replace your Pusher auth endpoint with one that signs a PopSub token. Pusher's endpoint
+   approves one channel at a time; the token lists every topic the user may use.
+4. In the client, give it a token provider that calls your new endpoint, and subscribe to topics
+   where you used to bind to channel events. Set a `sessionId` so users catch up after a drop.
+5. In your backend, publish with a client library where you used to call Pusher's `trigger`.
+6. Publish to both for a while, then turn Pusher off.
+
+## Before and after, in the browser
+
+With Pusher:
+
+```js
+const pusher = new Pusher(key, { cluster, authEndpoint: "/pusher/auth" });
+pusher.subscribe("private-orders").bind("shipped", (data) => show(data));
+```
+
+With PopSub:
+
+```ts
+const client = await Client.connect({
+  url: "wss://realtime.example.com",
+  credentials: { tokenProvider: () => fetch("/api/popsub-token").then((r) => r.text()) },
+  sessionId: `orders-${userId}`,
+});
+for await (const message of await client.subscribe("orders/shipped", "resume")) {
+  show(JSON.parse(message.payload));
+}
+```

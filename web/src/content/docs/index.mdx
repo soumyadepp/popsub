@@ -1,72 +1,99 @@
 ---
 title: PopSub
-description: A small, self-hosted message broker. Subscribers that drop off get everything they missed, in order, when they come back.
+description: A realtime server you run yourself. When a user's connection drops, they get every message they missed, in order, once they're back.
 template: splash
 head:
   - tag: title
-    content: PopSub, a message broker that remembers
+    content: PopSub, a self-hosted realtime server that keeps every message
 hero:
-  title: Publish once. <span>Every subscriber catches up.</span>
-  tagline: A small, self-hosted message broker. Subscribers that drop off get everything they missed, in order, when they come back.
+  title: Publish once. <span>Every user catches up.</span>
+  tagline: A realtime server you run yourself. When a user's connection drops, they get every message they missed, in order, once they're back. It's one binary, and it keeps messages on its own disk.
   actions:
     - text: Quickstart
       link: /quickstart/
       icon: right-arrow
-    - text: See examples
-      link: /examples/
+    - text: Switching from Pusher
+      link: /switching-from-pusher/
       variant: secondary
 ---
 
-import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 import FeatureGrid from "../../components/FeatureGrid.astro";
 import InstallGrid from "../../components/InstallGrid.astro";
 import FitPanels from "../../components/FitPanels.astro";
-import ExampleCode from "../../components/ExampleCode.astro";
+import Outcomes from "../../components/Outcomes.astro";
+import CompareTable from "../../components/CompareTable.astro";
 
 <div class="section-head">
-  <p class="kicker">Start here</p>
-  <h2>New to PopSub? <span class="quiet">Pick a door.</span></h2>
+  <p class="kicker">Why use it</p>
+  <h2>Users get every message, and you run one server</h2>
 </div>
 
-<CardGrid>
-  <LinkCard title="What is PopSub?" description="Pub/sub in plain words, and when to use it." href="/introduction/" />
-  <LinkCard title="Quickstart" description="Your first message in five minutes." href="/quickstart/" />
-  <LinkCard title="Examples" description="Chat, dashboards, job queues and more, in four languages." href="/examples/" />
-  <LinkCard title="Core concepts" description="The six ideas everything builds on." href="/concepts/" />
-</CardGrid>
+<Outcomes />
 
 <div class="section-head">
-  <p class="kicker">What you get</p>
-  <h2>Small enough to read. <span class="quiet">Careful where it counts.</span></h2>
+  <p class="kicker">In the browser</p>
+  <h2>A notification inbox in the browser</h2>
+  <p>
+    The page gets a token from your backend and subscribes to the user's inbox. If the network
+    drops, the client reconnects and receives what was published while it was away before any
+    new messages.
+  </p>
+</div>
+
+```ts
+import { Client } from "popsub";
+
+const client = await Client.connect({
+  url: "wss://realtime.example.com",
+  credentials: {
+    tokenProvider: () => fetch("/api/popsub-token").then((r) => r.text()),
+  },
+  sessionId: `inbox-${userId}`,
+});
+
+const inbox = await client.subscribe(`inbox/${userId}`, "resume");
+for await (const message of inbox) {
+  showNotification(message.payload);
+}
+```
+
+<div class="center">
+  <a class="text-link" href="/examples/browser/">A complete live page, step by step →</a>
+</div>
+
+<div class="section-head">
+  <p class="kicker">Features</p>
+  <h2>What the server and client libraries do</h2>
 </div>
 
 <FeatureGrid />
 
 <div class="section-head">
-  <p class="kicker">A restartable worker</p>
-  <h2>Stop it. Restart it. <span class="quiet">Nothing is lost.</span></h2>
+  <p class="kicker">Compared</p>
+  <h2>PopSub and the services teams usually look at</h2>
   <p>
-    A session id and manual acknowledgements are all it takes. Stop this worker, publish while
-    it's down, and start it again: it handles exactly what it missed, in order.
+    Pusher and Soketi deliver a message to whoever is connected at that moment and keep no
+    history. Ably keeps history, and you pay by usage. Centrifugo keeps history in memory, or in
+    Redis if it has to survive a restart. PopSub keeps it in files on its own disk.
   </p>
 </div>
 
-<ExampleCode example="worker" file="invoice-worker" />
+<CompareTable />
 
 <div class="center">
-  <a class="text-link" href="/examples/restartable-worker/">See it run, step by step →</a>
+  <a class="text-link" href="/help/status-and-comparisons/">Every comparison, including NATS and Kafka →</a>
 </div>
 
 <div class="section-head">
   <p class="kicker">Install</p>
-  <h2>One server. <span class="quiet">Four client libraries.</span></h2>
+  <h2>The server, and a client library for your language</h2>
 </div>
 
 <InstallGrid />
 
 <div class="section-head">
   <p class="kicker">Where it fits</p>
-  <h2>One process, no clustering. <span class="quiet">Honest about it.</span></h2>
+  <h2>What it's for</h2>
 </div>
 
 <FitPanels />

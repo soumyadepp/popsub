@@ -1,0 +1,174 @@
+---
+/**
+ * PopSub beside the realtime services teams usually weigh it against. Every cell is a
+ * qualitative claim that can be checked in each product's own documentation; no rival's
+ * prices are quoted, since they change often.
+ */
+type Cell = { text: string; tone?: "yes" | "no" | "partly" };
+
+const columns = [
+  "Sends missed messages on reconnect",
+  "History kept through a server restart",
+  "Runs on your own server",
+  "Users sign in through your backend",
+  "More than one server",
+  "How you pay",
+];
+
+const rows: { name: string; focus?: boolean; cells: Cell[] }[] = [
+  {
+    name: "PopSub",
+    focus: true,
+    cells: [
+      { text: "Yes, from its log", tone: "yes" },
+      { text: "Yes, on its own disk", tone: "yes" },
+      { text: "Yes", tone: "yes" },
+      { text: "Signed tokens, renewed by the clients", tone: "yes" },
+      { text: "Not yet", tone: "no" },
+      { text: "Your server" },
+    ],
+  },
+  {
+    name: "Pusher",
+    cells: [
+      { text: "No", tone: "no" },
+      { text: "No history kept", tone: "no" },
+      { text: "No", tone: "no" },
+      { text: "An auth endpoint you host", tone: "yes" },
+      { text: "Yes", tone: "yes" },
+      { text: "Tiers by connections and messages" },
+    ],
+  },
+  {
+    name: "Ably",
+    cells: [
+      { text: "Yes, within its history window", tone: "yes" },
+      { text: "Hosted for you", tone: "yes" },
+      { text: "No", tone: "no" },
+      { text: "Token auth", tone: "yes" },
+      { text: "Yes", tone: "yes" },
+      { text: "Usage" },
+    ],
+  },
+  {
+    name: "Centrifugo",
+    cells: [
+      { text: "Yes, from history", tone: "yes" },
+      { text: "With Redis behind it", tone: "partly" },
+      { text: "Yes", tone: "yes" },
+      { text: "JWT", tone: "yes" },
+      { text: "Yes, with Redis or NATS", tone: "yes" },
+      { text: "Free, paid PRO edition" },
+    ],
+  },
+  {
+    name: "Soketi, Laravel Reverb",
+    cells: [
+      { text: "No", tone: "no" },
+      { text: "No history kept", tone: "no" },
+      { text: "Yes", tone: "yes" },
+      { text: "An auth endpoint you host", tone: "yes" },
+      { text: "Yes, with Redis", tone: "yes" },
+      { text: "Free" },
+    ],
+  },
+];
+---
+
+<div class="wrap not-content">
+  <table>
+    <thead>
+      <tr>
+        <th scope="col"><span class="sr">Product</span></th>
+        {columns.map((c) => <th scope="col">{c}</th>)}
+      </tr>
+    </thead>
+    <tbody>
+      {
+        rows.map((row) => (
+          <tr class:list={{ focus: row.focus }}>
+            <th scope="row">{row.name}</th>
+            {row.cells.map((cell) => (
+              <td class:list={[cell.tone]}>{cell.text}</td>
+            ))}
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+
+<style>
+  .wrap {
+    overflow-x: auto;
+    border: 1px solid var(--pop-border);
+    border-radius: var(--pop-radius-xl);
+    background: var(--pop-bg);
+  }
+  table {
+    width: 100%;
+    min-width: 52rem;
+    border-collapse: collapse;
+    font-size: var(--sl-text-sm);
+  }
+  th,
+  td {
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid var(--pop-border);
+    text-align: left;
+    vertical-align: top;
+    line-height: 1.45;
+  }
+  thead th {
+    color: var(--pop-muted);
+    font-size: var(--sl-text-xs);
+    font-weight: 500;
+  }
+  tbody tr:last-child th,
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  tbody th {
+    color: var(--pop-ink);
+    font-family: var(--pop-font-display);
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  td {
+    color: var(--pop-text);
+  }
+  td.no {
+    color: var(--pop-faint);
+  }
+  td.yes::before,
+  td.partly::before,
+  td.no::before {
+    display: inline-block;
+    width: 1.1em;
+    font-weight: 600;
+  }
+  td.yes::before {
+    content: "✓";
+    color: var(--pop-ink);
+  }
+  td.partly::before {
+    content: "~";
+    color: var(--pop-muted);
+  }
+  td.no::before {
+    content: "×";
+  }
+  tr.focus {
+    background: var(--pop-signal-soft);
+  }
+  tr.focus th {
+    color: var(--pop-signal);
+  }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+</style>

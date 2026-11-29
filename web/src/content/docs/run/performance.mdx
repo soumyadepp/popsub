@@ -6,9 +6,23 @@ description: What one PopSub server handles on one machine, and how it compares 
 import BarChart from "../../../components/BarChart.astro";
 
 <p class="lede">
-  One PopSub server beside NATS and Mosquitto, running the same loads on the same machine.
-  Every message PopSub handles here is stored on disk before it is delivered.
+  Measurements from one PopSub server on one machine. Every message in these tests is written to
+  its topic's log before it is delivered.
 </p>
+
+## Measured on one server
+
+| | Measured |
+|---|---|
+| Idle connections | 10,000 in 384 MiB of memory |
+| Messages to one topic | 1.9 million a second |
+| Deliveries to 100 subscribers | 13.7 million a second |
+| Confirmed publishes, stored before the reply | 369,000 a second |
+
+The rest of this page runs the same loads through NATS and Mosquitto on the same machine, and
+lists where PopSub is slower.
+
+## Beside NATS and Mosquitto
 
 <div class="chart-grid">
   <BarChart

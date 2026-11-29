@@ -89,6 +89,7 @@ export default defineConfig({
           items: [
             { label: "What is PopSub?", slug: "introduction" },
             { label: "Quickstart", slug: "quickstart" },
+            { label: "Switching from Pusher", slug: "switching-from-pusher" },
             { label: "Core concepts", slug: "concepts" },
           ],
         },
