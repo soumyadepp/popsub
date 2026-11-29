@@ -61,6 +61,40 @@ The program exits with status 1, so a script or a CI job can tell it failed.
 
 The full list is in [Errors and close codes](/reference/errors-and-close-codes/).
 
+## Over HTTP
+
+A serverless function or a cron job can publish without a client library. Set
+`server.http_address`, such as `0.0.0.0:8081`. Sign a token with publish grants as in
+[Backend tokens](/run/backend-tokens/#3-sign-a-token-per-user), then send one request:
+
+```bash
+curl -s http://localhost:8081/v1/publish \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"topic": "orders/42", "payload": "order 42 shipped", "message_id": "order-42-shipped"}'
+```
+
+```text
+{"message_id":"order-42-shipped","seq":1}
+```
+
+- **The reply waits** until the message is stored, like a confirmed publish.
+- **The body** takes the same fields as a WebSocket publish: `topic`, `payload`, and
+  optionally `encoding`, `message_id` and `qos`.
+- **The token** is one your backend signs, or one a client got from `login`. A username and
+  password aren't accepted per request.
+- **Retries are safe** with a `message_id`: the server answers with the original `seq`.
+
+A refusal carries the same error code, with an HTTP status:
+
+| Status | Code |
+|---|---|
+| 401 | `auth_failed` |
+| 403 | `not_authorized`, `topic_limit_reached` |
+| 413 | `payload_too_large` |
+| 429 | `rate_limited`. Wait the `Retry-After` seconds. |
+| 503 | `storage_unavailable`. Retry later. |
+
 ## Concepts used
 
 - [Delivery and acknowledgements](/concepts/delivery-and-acks/#publishing): confirmed

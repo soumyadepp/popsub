@@ -16,6 +16,7 @@ trusted_proxies = []
 max_connections_per_address = 0
 proxy_protocol = false
 health_address = ""
+http_address = ""
 tls_cert = ""
 tls_key = ""
 max_token_secs = 3600

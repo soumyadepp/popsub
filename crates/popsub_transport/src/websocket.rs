@@ -58,7 +58,7 @@ use tungstenite::protocol::WebSocketConfig;
 
 use crate::proxy::{TrustedProxies, read_proxy_header};
 use crate::tls::ServerTls;
-use publish::{AcceptedPublish, PublishMemory, PublishRequest};
+use publish::{AcceptedPublish, PublishMemory, PublishRequest, Publisher};
 
 use popsub_protocol::{
     ClientFrame, ClientMessage, CloseCode, Encoding, ErrorCode, Limits, PROTOCOL_VERSION,
@@ -81,7 +81,7 @@ pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 /// Room for everything in a publish frame besides the payload (the type,
 /// topic, ids and JSON quoting), added to the WebSocket frame size limit.
-const FRAME_OVERHEAD_BYTES: usize = 64 * 1024;
+pub(crate) const FRAME_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// How long the server waits for the client's close reply after sending a
 /// close frame, before dropping the connection.
@@ -316,15 +316,15 @@ impl Default for RateLimiters {
 #[derive(Clone)]
 pub struct Server {
     /// The broker every connection publishes and subscribes through.
-    broker: SharedBroker,
+    pub(crate) broker: SharedBroker,
     /// Users, passwords, tokens and topic permissions.
-    auth: Arc<AuthService>,
+    pub(crate) auth: Arc<AuthService>,
     /// Limits shared by every connection on this server.
     limiters: RateLimiters,
     /// Ping interval and idle timeout for every connection.
     heartbeat: Heartbeat,
     /// The longest payload a publish may carry, in bytes.
-    max_payload_bytes: usize,
+    pub(crate) max_payload_bytes: usize,
     /// The byte budget of each connection's outgoing queue.
     queue_limits: QueueLimits,
     /// Proxies whose `X-Forwarded-For` header is believed.
@@ -342,7 +342,8 @@ pub struct Server {
     /// How long a new connection has to finish its TLS and WebSocket handshakes.
     handshake_timeout: Duration,
     /// The certificate to serve `wss://` with, or `None` for plain `ws://`.
-    tls: Option<ServerTls>,
+    /// HTTP publish serves `https://` with it too.
+    pub(crate) tls: Option<ServerTls>,
     /// Whether connections from trusted proxies start with a PROXY protocol header.
     proxy_protocol: bool,
     /// The directory the `backup` admin request writes backups into.
@@ -2441,7 +2442,7 @@ impl Session {
             .server
             .check_publish(
                 &self.client_id,
-                &username,
+                Publisher::Account(&username),
                 request,
                 Some(&self.publish_memory),
             )

@@ -13,6 +13,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use popsub_auth::{IssuedIdentity, PermissionChecker};
 use popsub_protocol::{Encoding, ErrorCode};
 use popsub_ratelimit::RateLimiter;
 use popsub_storage::{NewRecord, PayloadEncoding};
@@ -36,6 +37,32 @@ pub(crate) struct PublishRequest {
     pub(crate) message_id: Option<String>,
     /// The delivery level, 0 or 1. Defaults to 0.
     pub(crate) qos: Option<u8>,
+}
+
+/// Who is publishing, and where their topic permissions come from.
+#[derive(Clone, Copy)]
+pub(crate) enum Publisher<'a> {
+    /// An account in the user store, or an issued user whose grants were
+    /// kept when their connection signed in. `AuthService::can_publish`
+    /// decides.
+    Account(&'a str),
+    /// A user an application backend's token names, checked against that
+    /// token's grants alone. The grants aren't kept, so a request can't
+    /// change what the same user's connections may do.
+    Token(&'a IssuedIdentity),
+}
+
+impl Publisher<'_> {
+    /// The username the publish is stored and rate limited under.
+    ///
+    /// Returns:
+    ///     The account's username, or `<issuer>:<sub>` for a token.
+    pub(crate) fn username(&self) -> &str {
+        match self {
+            Publisher::Account(username) => username,
+            Publisher::Token(identity) => &identity.username,
+        }
+    }
 }
 
 /// A publish that passed every check, ready for the broker.
@@ -112,7 +139,7 @@ impl Server {
     ///
     /// Args:
     ///     client_id: The caller's id, for the logs.
-    ///     username: The account publishing.
+    ///     publisher: Who is publishing, and where their permissions come from.
     ///     request: The publish.
     ///     memory: The publishing connection's memory, or `None` to read the
     ///         account and the topic counts every time.
@@ -125,10 +152,11 @@ impl Server {
     pub(crate) async fn check_publish(
         &self,
         client_id: &str,
-        username: &str,
+        publisher: Publisher<'_>,
         request: PublishRequest,
         memory: Option<&Mutex<PublishMemory>>,
     ) -> std::result::Result<AcceptedPublish, Refusal> {
+        let username = publisher.username();
         let PublishRequest {
             topic,
             payload,
@@ -170,7 +198,7 @@ impl Server {
                 format!("message_id must be 1 to {MAX_MESSAGE_ID_CHARS} characters"),
             ));
         }
-        if !self.may_publish(username, &topic, memory).await {
+        if !self.may_publish(publisher, &topic, memory).await {
             warn!(client_id = %client_id, username = %pii(username), topic, "publish denied");
             return Err(Refusal::new(
                 ErrorCode::NotAuthorized,
@@ -206,7 +234,8 @@ impl Server {
 
     /// Decides whether a user may publish to a topic.
     ///
-    /// With a connection's memory, the account is read the first time, and
+    /// A token's grants are read from the token, never remembered. For an
+    /// account, with a connection's memory, the account is read the first time, and
     /// again whenever the topic differs from the last one allowed or any
     /// account has changed since (`AuthService::users_revision`). So a
     /// connection publishing to one topic doesn't read its account for every
@@ -219,7 +248,7 @@ impl Server {
     /// checked again next time.
     ///
     /// Args:
-    ///     username: The account publishing.
+    ///     publisher: Who is publishing.
     ///     topic: The topic to publish to.
     ///     memory: The publishing connection's memory, if it has one.
     ///
@@ -227,10 +256,16 @@ impl Server {
     ///     True when the publish is allowed.
     async fn may_publish(
         &self,
-        username: &str,
+        publisher: Publisher<'_>,
         topic: &str,
         memory: Option<&Mutex<PublishMemory>>,
     ) -> bool {
+        let username = match publisher {
+            Publisher::Token(identity) => {
+                return PermissionChecker::can_publish(&identity.permissions, topic);
+            }
+            Publisher::Account(username) => username,
+        };
         let revision = self.auth.users_revision();
         if let Some(memory) = memory
             && let Some(revision) = revision

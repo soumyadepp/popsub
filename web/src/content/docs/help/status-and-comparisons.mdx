@@ -56,7 +56,7 @@ From section 12 of the design doc, most important first.
 
 ### For small applications
 
-1. There's no HTTP publish, so a serverless function has to open a WebSocket.
+1. HTTP publish takes one message per request, and only a token, not a long-lived API key.
 
 ### For devices
 

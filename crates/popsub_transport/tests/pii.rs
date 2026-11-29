@@ -12,7 +12,8 @@ use futures_util::{SinkExt, StreamExt};
 use popsub_broker::{Broker, LogSettings, SharedBroker};
 use popsub_config::Settings;
 use popsub_storage::{Durability, MemoryStorage};
-use popsub_transport::Server;
+use popsub_transport::{HttpPublish, Server};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 /// Everything logged, shared with the subscriber's writer.
@@ -74,10 +75,41 @@ async fn exchange(ws: &mut Socket, text: &str) -> serde_json::Value {
     }
 }
 
+/// Sends one HTTP publish and returns the status code.
+///
+/// Args:
+///     addr: The HTTP publish address.
+///     token: The Bearer token.
+///
+/// Returns:
+///     The status code.
+async fn http_publish(addr: std::net::SocketAddr, token: &str) -> u16 {
+    let body = r#"{"topic": "news", "payload": "hi"}"#;
+    let request = format!(
+        "POST /v1/publish HTTP/1.1\r\nHost: test\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(request.as_bytes()).await.expect("write");
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
+        .await
+        .expect("a response in time")
+        .expect("read");
+    response
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("a status line")
+}
+
 /// Runs registration, a wrong password, a malformed login carrying a
 /// password, a login with a durable session, a subscribe, a refused admin
 /// request, admin changes (one ending a live subscription), a lookup of a
-/// missing user and a lockout, then checks the log for every identifying value.
+/// missing user, HTTP publishes refused for a bad token and for a role that
+/// no longer allows it, and a lockout, then checks the log for every
+/// identifying value. HTTP publish listens on `::1`, so its startup line
+/// doesn't print the client address being checked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn logs_never_show_identities_while_masking() {
     popsub_utils::pii::set_masking(true);
@@ -106,11 +138,13 @@ async fn logs_never_show_identities_while_masking() {
         .await
         .expect("bind");
     let addr = listener.local_addr().expect("address");
-    tokio::spawn(
-        Server::from_settings(broker, &settings.server)
-            .await
-            .serve(listener),
-    );
+    let server = Server::from_settings(broker, &settings.server).await;
+    let http_listener = tokio::net::TcpListener::bind("[::1]:0")
+        .await
+        .expect("bind HTTP");
+    let http_addr = http_listener.local_addr().expect("HTTP address");
+    tokio::spawn(HttpPublish::new(server.clone()).serve(http_listener));
+    tokio::spawn(server.serve(listener));
 
     let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
     let (mut ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
@@ -153,6 +187,9 @@ async fn logs_never_show_identities_while_masking() {
     );
     let demote = r#"{"type": "set_role", "username": "dana.secret", "role": {"kind": "readonly"}}"#;
     assert_eq!(exchange(&mut admin, demote).await["type"], "user");
+    let dana_token = token.as_str().expect("a token string");
+    assert_eq!(http_publish(http_addr, dana_token).await, 403);
+    assert_eq!(http_publish(http_addr, "not-a-token").await, 401);
 
     for _ in 0..6 {
         exchange(

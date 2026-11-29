@@ -261,6 +261,20 @@ The codes are `popsub_protocol::CloseCode`, whose `should_reconnect` encodes the
 
 Because the session doesn't wait, replies to different requests can arrive in a different order from the requests: a publish refused straight away (a bad frame, no permission, the rate limit) is answered before an earlier publish that is still being stored. Clients match replies by `id`. Any request other than `publish`, `ack` and `ping` first waits for the connection's own publishes to finish, so a `subscribe` sent after a `publish` still sees it.
 
+**Over HTTP.** With `server.http_address` set, `POST /v1/publish` takes the same fields as a `publish` frame (`topic`, `payload`, and optionally `encoding`, `message_id` and `qos`) as a JSON body, with `Authorization: Bearer <token>`. The token is checked before the body is read. The request then goes through the same checks as step 1 (`Server::check_publish`), but with no per-connection memory, so every request reads the account and the topic counts. The response waits for step 5 whatever the QoS: 200 with `{"message_id", "seq"}` once stored, a retried `message_id` getting the original `seq`. A refusal has a JSON body with the `ErrorCode` as `code`, a `message`, and `retry_after` for the rate limit, and this status:
+
+| Status | Codes |
+|---|---|
+| 400 | `bad_request`, `invalid_topic` |
+| 401 | `auth_failed`, with `WWW-Authenticate: Bearer` |
+| 403 | `not_authorized`, `topic_limit_reached` |
+| 413 | `payload_too_large`, for the payload or a body over twice the payload limit plus 64 KiB |
+| 429 | `rate_limited`, with a `Retry-After` header |
+| 503 | `storage_unavailable` |
+| 500 | `internal`, when the user store fails |
+
+Another path gets 404 and another method 405. The `qos` field only sets how the record is delivered to subscribers.
+
 ### 5.2 Subscribe and replay
 
 1. Transport checks permission. `resume` is turned into one past the session's stored cursor for the topic, or `new` when there is none. The subscribe is queued to the topic's writer.
@@ -368,6 +382,7 @@ Environment variables name a section and a key. Keys made of one word take a sin
 | `telemetry.mask_pii` | `true` | Every crate that logs. Masks usernames, client addresses and session ids in log lines, exported logs and traces; see section 10 |
 | `telemetry.sample_ratio` | `1.0` | The binary. Share of request traces kept, 0 to 1; a value outside that stops startup |
 | `server.health_address` | empty | The binary. Where to serve `/healthz` and `/readyz` over plain HTTP, such as `127.0.0.1:9091`; empty serves neither. A port that can't be bound stops startup |
+| `server.http_address` | empty | The binary. Where to serve `POST /v1/publish` (section 5.1), such as `127.0.0.1:8081`, over TLS when `server.tls_cert` and `server.tls_key` are set; empty serves nothing. A port that can't be bound stops startup |
 | `server.tls_cert`, `server.tls_key` | empty | The binary. PEM certificate chain (leaf first) and private key; with both set the server serves `wss://`. Setting only one, or files that can't be read or don't match, stops startup |
 | `broker.max_connections` | `1000` | Transport. The most connections at once, counted from `accept`; more are closed with `try_again_later` (1013). `0` means no limit |
 | `broker.ack_timeout_ms` | `5000` | Retry loop |
@@ -411,6 +426,7 @@ Every `limits` value below 1 is treated as 1, so a limit can't be switched off b
 - **Tokens from an application's backend.** Each `[[server.issuers]]` entry names an issuer, an algorithm (`EdDSA`, `ES256` or `RS256`) and its public key file. `auth` tries PopSub's own token first, then each issuer in order. An issuer's token must be signed with its key, carry its name as `iss`, a `sub` of 1 to 128 characters with no control characters, and an `exp` in the future (no leeway) and at most `server.max_token_secs` away (an hour by default), since nothing can revoke it earlier. Its `popsub` claim grants topic patterns: `{"subscribe": [...], "publish": [...]}`, at most 100, each checked like an admin grant. Other claims are ignored.
 - The user is `<issuer>:<sub>`, which no local account can be called, since local usernames can't contain `:`. It has no account: its grants are kept in memory from its token (`AuthService::register_issued`) until it expires, and pruned every minute. It is never an admin, its topic limit applies, and its durable sessions work like anyone's. A repeat `auth` on the same connection with a fresh token for the same user replaces the grants and the expiry; subscriptions the new grants don't allow are ended as after a revoke. Grants are per user, so the latest token on any of a user's connections applies to all of them.
 - Keys are read from files at startup. Fetching keys from a JWKS URL isn't supported yet.
+- **HTTP publish** (section 5.1) accepts the same two kinds of token as a Bearer header, and nothing else. A PopSub token must name an enabled account with the current token version, as at `auth`. An issuer's token is checked against its own grants only: they aren't kept (`register_issued` isn't called), so a request can't change what the same user's connections may do. A username and password per request isn't accepted, because an Argon2id hash per request would let anyone spend the server's CPU, and there are no API keys. Publishes over HTTP share the user's publish rate limit with their connections. The listener has no connection limit of its own; each request's headers must arrive within 10 seconds.
 - Logging the auth service or its config never prints the secret or the admin password.
 
 **Personal data in logs and telemetry**
@@ -495,7 +511,7 @@ What stands between PopSub and production use by small applications and IoT devi
 
 **Small applications**
 
-1. **No HTTP publish.** Serverless functions and scheduled jobs want to publish with one HTTP request instead of holding a WebSocket open. The only HTTP endpoints are `/healthz` and `/readyz`.
+1. **HTTP publish is minimal.** `POST /v1/publish` (section 5.1) takes one message per request and a Bearer token that expires within hours. There is no batch publish, and no long-lived API key for a backend that can't sign its own tokens.
 
 **IoT devices**
 
@@ -546,6 +562,7 @@ Done: a per-address connection limit, `server.max_connections_per_address`, off 
 - Done: TLS in the server (`server.tls_cert`, `server.tls_key`) and `wss://` in `popsub_sdk`, with extra trusted roots for private CAs. Not done: reloading a renewed certificate without a restart, and client certificates.
 - Done: version 0.1.0, released by a tag-driven workflow (`docs/RELEASING.md`): server binaries, a container image on ghcr.io, and the client libraries on crates.io, npm, PyPI and Go modules.
 - Done: `/healthz` and `/readyz`, and OpenTelemetry metrics, traces and logs over OTLP (section 3.3).
+- Done: HTTP publish, `POST /v1/publish` on `server.http_address` (section 5.1).
 - Done: a dead-letter topic (`broker.dead_letter_topic`), wildcard and shared subscriptions, per-topic retention (`storage.topic_retention`), topic admin requests and `popsub topics`, base64 payloads (`encoding`), and `hold_resumed` on `auth`.
 - Done: `popsub-bench` and `docs/BENCHMARKS.md`: one server on one machine, and the same loads against NATS (core and JetStream) and Mosquitto, including where PopSub loses. Not done: Redis pub/sub, Linux, and a real network.
 
