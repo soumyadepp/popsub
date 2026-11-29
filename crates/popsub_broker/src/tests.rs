@@ -320,7 +320,7 @@ fn add_subscriber_requires_a_registered_client() {
     let mut broker = test_broker();
     let (id, _rx) = connect_as(&mut broker, Some("key"));
     assert!(broker.add_subscriber("t", id.clone(), 1, 0));
-    assert!(broker.topics["t"].subscribers.contains_key(&id));
+    assert!(broker.topics["t"].lock().subscribers.contains_key(&id));
     assert!(!broker.add_subscriber("t", "ghost".to_string(), 1, 0));
     assert_eq!(broker.unsubscribe("t", &id).as_deref(), Some("key"));
     assert_eq!(broker.unsubscribe("t", &id), None);
@@ -346,7 +346,11 @@ fn deliver_sends_a_tagged_frame_with_seq() {
     assert_eq!(frame["qos"], 0);
     assert_eq!(frame["published_at_ms"], 1_000);
     assert!(frame.get("publisher").is_none());
-    assert!(broker.topics["t"].subscribers[&id].inflight.is_empty());
+    assert!(
+        broker.topics["t"].lock().subscribers[&id]
+            .inflight
+            .is_empty()
+    );
 }
 
 /// Checks that one subscriber's ACK clears the record only for itself, and
@@ -368,8 +372,16 @@ fn acks_are_per_subscriber() {
     assert!(!broker.ack(&a, "t", 1, 0).accepted);
     assert!(!broker.ack(&a, "t", 2, 0).accepted);
     assert!(!broker.ack(&a, "other", 1, 0).accepted);
-    assert!(broker.topics["t"].subscribers[&a].inflight.is_empty());
-    assert!(broker.topics["t"].subscribers[&b].inflight.contains_key(&1));
+    assert!(
+        broker.topics["t"].lock().subscribers[&a]
+            .inflight
+            .is_empty()
+    );
+    assert!(
+        broker.topics["t"].lock().subscribers[&b]
+            .inflight
+            .contains_key(&1)
+    );
 }
 
 /// Checks that a retry goes only to the subscriber that hasn't acknowledged.
@@ -438,7 +450,7 @@ fn running_out_of_retries_stalls_the_subscription() {
     let outcome = broker.ack(&id, "t", 1, last);
     assert!(outcome.accepted);
     assert!(outcome.catch_up);
-    assert!(broker.topics["t"].subscribers[&id].stalled.is_none());
+    assert!(broker.topics["t"].lock().subscribers[&id].stalled.is_none());
 }
 
 /// Checks that a full window holds back later records, QoS 0 included, and
@@ -745,7 +757,11 @@ async fn subscribing_an_unknown_client_adds_nothing() {
         .await
         .expect("subscribe");
     assert!(!outcome.added);
-    assert!(broker.with(|b| b.topics.get("t").is_none_or(|t| t.subscribers.is_empty())));
+    assert!(broker.with(|b| {
+        b.topics
+            .get("t")
+            .is_none_or(|t| t.lock().subscribers.is_empty())
+    }));
 }
 
 /// Checks that publishing trims each topic to its retention and that

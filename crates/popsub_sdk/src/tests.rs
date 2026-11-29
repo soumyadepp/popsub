@@ -148,7 +148,7 @@ impl TestServer {
         self.broker.with(|b| {
             b.topics
                 .get(topic)
-                .is_none_or(|t| t.subscribers.values().all(|s| s.inflight.is_empty()))
+                .is_none_or(|t| t.lock().subscribers.values().all(|s| s.inflight.is_empty()))
         })
     }
 }
@@ -474,13 +474,13 @@ async fn dropping_a_subscription_unsubscribes() {
     assert!(
         server
             .broker
-            .with(|b| b.topics["chat"].subscribers.len() == 1)
+            .with(|b| b.topics["chat"].lock().subscribers.len() == 1)
     );
     drop(chat);
     assert!(
         eventually(|| server
             .broker
-            .with(|b| b.topics["chat"].subscribers.is_empty()))
+            .with(|b| b.topics["chat"].lock().subscribers.is_empty()))
         .await
     );
     client.close();

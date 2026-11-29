@@ -1,12 +1,21 @@
 //! The `Broker` engine: connected clients, topic subscriptions and each
 //! subscription's in-flight window, acknowledgements and retries.
 //!
-//! The broker is synchronous, has no locking of its own and does no I/O
-//! beyond pushing `tungstenite` messages into unbounded channels, so nothing
-//! here waits. Storage is not reached from here: each topic's writer (see
-//! `writer`) reads and appends to the log without the lock, then calls into
-//! the broker under it. The server shares the broker through
-//! `SharedBroker`, whose `with` runs a closure under the lock.
+//! The broker is synchronous and does no I/O beyond pushing `tungstenite`
+//! messages into unbounded channels, so nothing here waits. Storage is not
+//! reached from here: each topic's writer (see `writer`) reads and appends
+//! to the log without a lock, then calls into the broker under one. The
+//! server shares the broker through `SharedBroker`, behind a read-write lock.
+//!
+//! Each topic sits behind a mutex of its own (`TopicCell`), so the topics
+//! don't wait on each other. Methods that take `&self` run under the shared
+//! read lock and lock one topic at a time while they work on it: delivery,
+//! catch-up and acknowledgements, which are most of the traffic. Methods that
+//! take `&mut self` run under the exclusive lock and reach topics through
+//! `Mutex::get_mut` without locking: registering clients, adding and removing
+//! subscriptions, and the retry pass. A topic's mutex is only ever taken
+//! while the broker lock is held, and never two at once, so the two can't
+//! deadlock.
 //!
 //! Every subscription has its own delivery state (see `topic`). A record is
 //! sent to a subscription only when it is the next `seq` that subscription
@@ -37,14 +46,18 @@ use crate::topic::{
     CursorUpdate, DeliveryState, FastMap, Group, InFlight, SubscriberId, Topic, group_subscriber_id,
 };
 
+/// A topic behind its own lock. See the module docs for when it is taken.
+pub type TopicCell = parking_lot::Mutex<Topic>;
+
 /// The broker: connected clients and topic subscriptions with their delivery state.
 ///
-/// All methods take `&self` or `&mut self` and never block. The server
-/// shares one instance through `SharedBroker`; see the module docs.
+/// No method blocks except to take a topic's mutex. The server shares one
+/// instance through `SharedBroker`; see the module docs.
 #[derive(Debug)]
 pub struct Broker {
-    /// Topics by name. A topic is created on its first subscriber and never removed.
-    pub topics: FastMap<String, Topic>,
+    /// Topics by name, each behind its own lock. A topic is created on its
+    /// first subscriber and never removed.
+    pub topics: FastMap<String, TopicCell>,
     /// Connected clients by id, used to reach each subscriber's channel.
     pub clients: FastMap<SubscriberId, Client>,
     /// ACK timeout, retry limit and window size.
@@ -182,6 +195,7 @@ impl Broker {
             ..BrokerStats::default()
         };
         for topic in self.topics.values() {
+            let topic = topic.lock();
             stats.subscriptions += topic.subscribers.len() as u64;
             stats.in_flight += topic
                 .subscribers
@@ -327,6 +341,7 @@ impl Broker {
         self.topics
             .values()
             .flat_map(|topic| {
+                let topic = topic.lock();
                 clients
                     .iter()
                     .filter(|id| {
@@ -393,7 +408,8 @@ impl Broker {
         let topic = self
             .topics
             .entry(topic.to_string())
-            .or_insert_with(|| Topic::new(topic));
+            .or_insert_with(|| TopicCell::new(Topic::new(topic)))
+            .get_mut();
         topic.last_seq = topic.last_seq.max(log_last_seq);
         leave_groups(
             topic,
@@ -417,6 +433,7 @@ impl Broker {
         Some(
             self.topics
                 .get(topic)?
+                .lock()
                 .subscribers
                 .get(subscriber)?
                 .next_seq,
@@ -460,7 +477,8 @@ impl Broker {
         let topic = self
             .topics
             .entry(topic.to_string())
-            .or_insert_with(|| Topic::new(topic));
+            .or_insert_with(|| TopicCell::new(Topic::new(topic)))
+            .get_mut();
         topic.last_seq = topic.last_seq.max(log_last_seq);
         let already = topic
             .groups
@@ -502,9 +520,15 @@ impl Broker {
         let mut active: Vec<String> = self
             .topics
             .values()
-            .flat_map(|topic| topic.groups.iter())
-            .filter(|(_, group)| !group.members.is_empty())
-            .map(|(id, _)| id.clone())
+            .flat_map(|topic| {
+                topic
+                    .lock()
+                    .groups
+                    .iter()
+                    .filter(|(_, group)| !group.members.is_empty())
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         active.sort();
         active.dedup();
@@ -522,15 +546,15 @@ impl Broker {
     /// Returns:
     ///     Whether it was queued for at least one connection.
     pub fn send_to_subscriber(&self, topic: &str, subscriber: &str, frame: &ServerFrame) -> bool {
-        let Some(group) = self
+        let members = self
             .topics
             .get(topic)
-            .and_then(|t| t.groups.get(subscriber))
-        else {
+            .and_then(|t| t.lock().groups.get(subscriber).map(|g| g.members.clone()));
+        let Some(members) = members else {
             return self.send_frame(subscriber, frame);
         };
         let mut queued = false;
-        for member in &group.members {
+        for member in &members {
             queued |= self.send_frame(member, frame);
         }
         queued
@@ -546,11 +570,10 @@ impl Broker {
     ///     The client's queue, or for a shared subscription its first
     ///     member's; `None` when there is no one.
     pub fn subscriber_outbox(&self, topic: &str, subscriber: &str) -> Option<Outbox> {
-        match self
-            .topics
-            .get(topic)
-            .and_then(|t| t.groups.get(subscriber))
-        {
+        let Some(topic) = self.topics.get(topic) else {
+            return self.client_sender(subscriber);
+        };
+        match topic.lock().groups.get(subscriber) {
             Some(group) => group
                 .members
                 .iter()
@@ -576,7 +599,7 @@ impl Broker {
             state.joined.remove(topic);
         }
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let topic = self.topics.get_mut(topic)?;
+        let topic = self.topics.get_mut(topic)?.get_mut();
         leave_groups(topic, subscriber, &self.clients, now_ms);
         topic.unsubscribe(subscriber)?.session
     }
@@ -663,6 +686,7 @@ impl Broker {
     ///     True when it has a subscription, by name or through a pattern.
     pub fn is_subscribed(&self, client_id: &SubscriberId, topic: &str) -> bool {
         self.topics.get(topic).is_some_and(|t| {
+            let t = t.lock();
             t.subscribers.contains_key(client_id)
                 || t.groups.values().any(|g| g.members.contains(client_id))
         })
@@ -709,7 +733,7 @@ impl Broker {
     /// Returns:
     ///     The cursors that moved, and the clients newly skipped for a full
     ///     queue, which need a catch-up once it drains.
-    pub fn deliver(&mut self, record: &Record, now_ms: i64) -> DeliverOutcome {
+    pub fn deliver(&self, record: &Record, now_ms: i64) -> DeliverOutcome {
         let mut outcome = DeliverOutcome::default();
         let mut progress = DeliverProgress::default();
         let mut frames = [None];
@@ -736,7 +760,7 @@ impl Broker {
     pub fn has_subscribers(&self, topic: &str) -> bool {
         self.topics
             .get(topic)
-            .is_some_and(|topic| !topic.subscribers.is_empty())
+            .is_some_and(|topic| !topic.lock().subscribers.is_empty())
     }
 
     /// Sends newly stored records to the subscriptions that are up to date,
@@ -750,8 +774,13 @@ impl Broker {
     /// client's outgoing queue is over its soft limit are skipped from that
     /// record on; the writer catches them up from the log later.
     ///
+    /// It runs under the shared broker lock and holds the topic's own lock
+    /// for the whole call, so other topics deliver at the same time.
+    ///
     /// When `hold` runs out the call returns false, and the caller lets go
-    /// of the broker lock and calls again with the same `progress`. If a
+    /// of the broker lock and calls again with the same `progress`. That lets
+    /// a waiting acknowledgement for this topic, or a change that needs the
+    /// exclusive lock, in between. If a
     /// subscription was added or removed in between, the pass starts again
     /// from the first subscription. That is safe because a subscription is
     /// only ever sent the `seq` it expects next, so one that already got the
@@ -772,7 +801,7 @@ impl Broker {
     ///     True once every subscription has been offered the batch.
     #[allow(clippy::too_many_arguments)]
     pub fn deliver_batch(
-        &mut self,
+        &self,
         topic: &str,
         records: &[Record],
         frames: &mut [Option<WsMessage>],
@@ -782,9 +811,11 @@ impl Broker {
         outcome: &mut DeliverOutcome,
     ) -> bool {
         let max_inflight = self.settings.max_inflight;
-        let Some(topic) = self.topics.get_mut(topic) else {
+        let Some(cell) = self.topics.get(topic) else {
             return true;
         };
+        let mut guard = cell.lock();
+        let topic = &mut *guard;
         if let Some(newest) = records.last() {
             topic.last_seq = topic.last_seq.max(newest.seq);
         }
@@ -862,12 +893,11 @@ impl Broker {
     /// Args:
     ///     topic: The topic.
     ///     client_id: The subscribed client.
-    pub fn room_restored(&mut self, topic: &str, client_id: &str) {
-        if let Some(state) = self
-            .topics
-            .get_mut(topic)
-            .and_then(|t| t.subscribers.get_mut(client_id))
-        {
+    pub fn room_restored(&self, topic: &str, client_id: &str) {
+        let Some(topic) = self.topics.get(topic) else {
+            return;
+        };
+        if let Some(state) = topic.lock().subscribers.get_mut(client_id) {
             state.awaiting_room = false;
         }
     }
@@ -888,11 +918,13 @@ impl Broker {
     ///     True the first time, so the caller schedules one catch-up for when
     ///     the queue has room. False when the subscription is up to date,
     ///     already waiting, stalled, has a full window, or doesn't exist.
-    pub fn mark_awaiting_room(&mut self, topic: &str, client_id: &str, last_seq: u64) -> bool {
+    pub fn mark_awaiting_room(&self, topic: &str, client_id: &str, last_seq: u64) -> bool {
         let max_inflight = self.settings.max_inflight;
-        let Some(topic) = self.topics.get_mut(topic) else {
+        let Some(cell) = self.topics.get(topic) else {
             return false;
         };
+        let mut guard = cell.lock();
+        let topic = &mut *guard;
         let sender_has_room = match topic.groups.get(client_id) {
             Some(group) => group
                 .members
@@ -928,7 +960,7 @@ impl Broker {
     ///     Its `next_seq`, or `None` when it doesn't exist, is stalled, has a
     ///     full window, or its client's outgoing queue is over the soft limit.
     pub fn wants(&self, topic: &str, client_id: &str) -> Option<u64> {
-        let topic = self.topics.get(topic)?;
+        let topic = self.topics.get(topic)?.lock();
         let state = topic.subscribers.get(client_id)?;
         let sender_has_room = match topic.groups.get(client_id) {
             Some(group) => group
@@ -958,16 +990,18 @@ impl Broker {
     ///     whether it stopped for a full queue with nobody yet waiting on it
     ///     (the caller then arranges a catch-up once the queue drains).
     pub fn send_records(
-        &mut self,
+        &self,
         topic: &str,
         client_id: &str,
         records: &[Record],
         now_ms: i64,
     ) -> (usize, Option<CursorUpdate>, bool) {
         let max_inflight = self.settings.max_inflight;
-        let Some(topic) = self.topics.get_mut(topic) else {
+        let Some(cell) = self.topics.get(topic) else {
             return (0, None, false);
         };
+        let mut guard = cell.lock();
+        let topic = &mut *guard;
         let Topic {
             subscribers,
             groups,
@@ -1024,8 +1058,9 @@ impl Broker {
     ///
     /// Returns:
     ///     The cursor to store if it moved.
-    pub fn skip_to(&mut self, topic: &str, client_id: &str, seq: u64) -> Option<CursorUpdate> {
-        let topic = self.topics.get_mut(topic)?;
+    pub fn skip_to(&self, topic: &str, client_id: &str, seq: u64) -> Option<CursorUpdate> {
+        let mut guard = self.topics.get(topic)?.lock();
+        let topic = &mut *guard;
         let state = topic.subscribers.get_mut(client_id)?;
         state.next_seq = state.next_seq.max(seq);
         state.take_update(&topic.name)
@@ -1046,11 +1081,13 @@ impl Broker {
     /// Returns:
     ///     Whether it was accepted, the cursor to store, and whether the
     ///     writer should catch the subscription up.
-    pub fn ack(&mut self, client_id: &str, topic: &str, seq: u64, now_ms: i64) -> AckOutcome {
+    pub fn ack(&self, client_id: &str, topic: &str, seq: u64, now_ms: i64) -> AckOutcome {
         let max_inflight = self.settings.max_inflight;
-        let Some(topic) = self.topics.get_mut(topic) else {
+        let Some(cell) = self.topics.get(topic) else {
             return AckOutcome::default();
         };
+        let mut guard = cell.lock();
+        let topic = &mut *guard;
         let own = topic
             .subscribers
             .get(client_id)
@@ -1107,6 +1144,7 @@ impl Broker {
         self.patterns.remove(client_id);
         let now_ms = chrono::Utc::now().timestamp_millis();
         for topic in self.topics.values_mut() {
+            let topic = topic.get_mut();
             topic.unsubscribe(client_id);
             leave_groups(topic, client_id, &self.clients, now_ms);
         }
@@ -1143,6 +1181,7 @@ impl Broker {
             dead_lettered: 0,
         };
         for topic in self.topics.values_mut() {
+            let topic = topic.get_mut();
             let give_up = !dead_letter_topic.is_empty() && topic.name != dead_letter_topic;
             let Topic {
                 subscribers,
