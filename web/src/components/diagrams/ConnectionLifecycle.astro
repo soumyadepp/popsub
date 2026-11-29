@@ -1,14 +1,15 @@
 ---
 /**
  * The life of a PopSub connection: connected, logged in, authenticated, and the close codes the
- * server can end it with from each stage.
+ * server can end it with from each stage. A token signed by the application's backend skips the
+ * login step, shown as the arc over it.
  */
 const y = 58;
 const h = 46;
 const states = [
   { name: "connected", x: 20, w: 170, closes: ["request before auth: 4002"] },
   { name: "has a token", x: 300, w: 170, closes: ["bad token: 4001"] },
-  { name: "authenticated", x: 590, w: 160, closes: ["token expired: 4004", "idle 90 s: 4005", "taken over: 4003"] },
+  { name: "authenticated", x: 590, w: 160, closes: ["token expired: 4004", "idle 90 s: 4005", "taken over: 4003", "disabled: 4009"] },
 ];
 const steps = [
   { from: 0, to: 1, send: "login", reply: "logged_in" },
@@ -22,12 +23,18 @@ const dropX = (i: number) => states[i].x + 22;
   <div class="scroll">
     <svg viewBox="0 0 770 262" role="img" aria-labelledby="lifecycle-title">
       <title id="lifecycle-title">
-        A connection sends login and gets a token, then sends auth and is authenticated, after which
-        it subscribes, publishes and acknowledges, and sends auth again with a fresh token before the
-        old one expires. The server closes it with 4002 for a request before auth, 4001 for a bad
-        token, and once authenticated with 4004 when the token expires, 4005 after 90 seconds of
-        silence, or 4003 when another connection takes over its session.
+        A connection sends login and gets a token, then sends auth and is authenticated. A client
+        with a token from its application's backend skips login and sends auth straight away. Once
+        authenticated it subscribes, publishes and acknowledges, and sends auth again with a fresh
+        token before the old one expires. The server closes it with 4002 for a request before auth,
+        4001 for a bad token, and once authenticated with 4004 when the token expires, 4005 after
+        90 seconds of silence, 4003 when another connection takes over its session, or 4009 when
+        its account is disabled.
       </title>
+
+      <path class="bypass" d={`M${states[0].x + 85} ${y} C${states[0].x + 85} 12 ${states[2].x + 20} 12 ${states[2].x + 20} ${y - 3}`} />
+      <path class="loop-head" d={`M${states[2].x + 15} ${y - 12} L${states[2].x + 20} ${y - 2} L${states[2].x + 25} ${y - 12} Z`} />
+      <text class="bypass-label" x={(states[0].x + 85 + states[2].x + 20) / 2} y="16">auth, with a token from your backend</text>
 
       <path class="loop" d={`M${states[2].x + 50} ${y} C${states[2].x + 50} 16 ${states[2].x + 130} 16 ${states[2].x + 130} ${y - 3}`} />
       <path class="loop-head" d={`M${states[2].x + 125} ${y - 12} L${states[2].x + 130} ${y - 2} L${states[2].x + 135} ${y - 12} Z`} />
@@ -122,6 +129,17 @@ const dropX = (i: number) => states[i].x + 22;
     fill: none;
     stroke: var(--pop-signal);
     stroke-width: 1.75;
+  }
+  .bypass {
+    fill: none;
+    stroke: var(--pop-signal);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 4;
+  }
+  .bypass-label {
+    text-anchor: middle;
+    font-size: 12px;
+    fill: var(--pop-signal);
   }
   .loop-label {
     text-anchor: end;

@@ -61,7 +61,7 @@ If your worker is gone so long that the messages it was owed have been trimmed, 
 
 ## Why the examples use `{seq: 1}`
 
-Look at `orders/cli` in the diagram. It was created while the worker was stopped, so the
+Look at `orders/43` in the diagram. It was created while the worker was stopped, so the
 session had never seen it.
 
 The server doesn't store wildcard patterns, only the topics a pattern has joined. So when the

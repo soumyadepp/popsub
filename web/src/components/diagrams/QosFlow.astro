@@ -5,16 +5,16 @@
  */
 const col = { pub: 100, server: 380, sub: 660 };
 const top = 44;
-const bottom = 334;
+const bottom = 366;
 
 type Arrow = { from: number; to: number; y: number; label: string; kind?: string };
 const arrows: Arrow[] = [
   { from: col.pub, to: col.server, y: 80, label: "publish, qos 1" },
-  { from: col.server, to: col.pub, y: 152, label: "published, seq 42" },
-  { from: col.server, to: col.sub, y: 152, label: "message #42" },
-  { from: col.sub, to: col.server, y: 198, label: "ack #42", kind: "ack" },
-  { from: col.server, to: col.sub, y: 284, label: "resent every 5 s, up to 5 times", kind: "retry" },
-  { from: col.server, to: col.sub, y: 322, label: "stalled #42", kind: "stall" },
+  { from: col.server, to: col.pub, y: 160, label: "published #42" },
+  { from: col.server, to: col.sub, y: 192, label: "message #42" },
+  { from: col.sub, to: col.server, y: 236, label: "ack #42", kind: "ack" },
+  { from: col.server, to: col.sub, y: 316, label: "resent every 5 s, up to 5 times", kind: "retry" },
+  { from: col.server, to: col.sub, y: 354, label: "stalled #42", kind: "stall" },
 ];
 const head = (a: Arrow) => {
   const dir = a.to > a.from ? 1 : -1;
@@ -28,7 +28,7 @@ const head = (a: Arrow) => {
     <svg viewBox={`0 0 760 ${bottom + 10}`} role="img" aria-labelledby="qos-flow-title">
       <title id="qos-flow-title">
         A publisher sends a QoS 1 publish. The server stores it as message 42, replies published
-        with seq 42, and sends the message to the subscriber. The subscriber acknowledges it. If
+        to the publisher, and separately sends message 42 to the subscriber. The subscriber acknowledges it. If
         no acknowledgement arrives, the server resends it every five seconds, up to five times,
         and then tells the subscriber the subscription has stalled.
       </title>
@@ -48,8 +48,8 @@ const head = (a: Arrow) => {
         <text x={col.server} y="120">stored as #42</text>
       </g>
 
-      <line class="divider" x1={col.server + 12} x2={col.sub + 60} y1="222" y2="222" />
-      <text class="aside" x={(col.server + col.sub) / 2} y="244">if no ack arrives</text>
+      <line class="divider" x1={col.server + 12} x2={col.sub + 60} y1="256" y2="256" />
+      <text class="aside" x={(col.server + col.sub) / 2} y="278">if no ack arrives</text>
 
       {
         arrows.map((a) => (
