@@ -1,7 +1,9 @@
 ---
 title: Status and comparisons
-description: What PopSub is today, how it compares with Redis, NATS, MQTT brokers and Kafka, and what's missing, in priority order.
+description: What PopSub is today, how it compares with Pusher, Ably, Centrifugo, Redis, NATS, MQTT brokers and Kafka, and what's missing, in priority order.
 ---
+
+import CompareTable from "../../../components/CompareTable.astro";
 
 <p class="lede">
   PopSub is young, small and honest about it. This page says where it stands, how it compares
@@ -17,7 +19,17 @@ description: What PopSub is today, how it compares with Redis, NATS, MQTT broker
 - **Guarantees are written down.** What's promised, and what isn't, is in the
   [design doc](https://github.com/soumyadepp/popsub/blob/main/docs/DESIGN.md).
 
-## Compared with other tools
+## Compared with realtime services
+
+Teams adding live features to an app usually compare PopSub with these.
+
+<CompareTable />
+
+PopSub suits an app whose users shouldn't miss messages, run by a team that would rather run one
+server than pay per message or run Redis next to a realtime server. If you need more than one
+server now, use Centrifugo or a hosted service. PopSub doesn't have presence (who's online) yet.
+
+## Compared with message brokers
 
 | | Keeps history to replay | Acks per subscriber | More than one node | Browsers connect directly |
 |---|---|---|---|---|

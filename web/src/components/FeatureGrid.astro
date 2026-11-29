@@ -1,39 +1,40 @@
 ---
 /**
- * The home page's feature tiles. Each line restates what the README promises, no more.
+ * The home page's feature tiles. Each line restates what the README and design doc promise,
+ * no more.
  */
 import { Icon } from "@astrojs/starlight/components";
 
 const features = [
   {
     icon: "list-format",
-    title: "Topic logs",
-    text: "Every message gets a sequence number in its topic's log. Subscribers replay history, resume after a disconnect or a server restart, and spot duplicates.",
+    title: "History",
+    text: "Every message gets a number in its topic's log. A page can load the last 20 messages when it opens, everything from the past ten minutes, or the whole log.",
   },
   {
     icon: "random",
-    title: "Durable sessions",
-    text: "Name a session when you connect, and your subscriptions and acknowledgement positions survive disconnects and server restarts.",
+    title: "Sessions that survive restarts",
+    text: "A connection with a session name keeps its subscriptions and read positions through disconnects and server restarts, so each user gets what they missed once.",
   },
   {
     icon: "approve-check-circle",
-    title: "QoS 0 and QoS 1",
-    text: "QoS 1 is at-least-once per subscriber. A message that runs out of retries pauses that subscription, or goes to a dead-letter topic if you set one.",
+    title: "Delivery confirmed per user",
+    text: "With QoS 1 each subscriber acknowledges each message, and PopSub resends until it does. You can send messages that keep failing to a dead-letter topic.",
   },
   {
     icon: "puzzle",
-    title: "Wildcards and groups",
-    text: "Subscribe to orders/# or sensors/+/temp, or share a topic across a group of workers so each message goes to one of them.",
+    title: "Wildcards and worker groups",
+    text: "Subscribe to orders/# to get every order topic, or share a topic across a group of workers so each message goes to one of them.",
   },
   {
     icon: "padlock",
-    title: "Users and permissions",
-    text: "Per-topic grants, Argon2id passwords, JWTs and rate limits. Change accounts on a running server, and live connections follow at once.",
+    title: "Permissions per topic",
+    text: "A user's token lists the topics they may read and write. You can change accounts, grants and rate limits on a running server, and open connections pick up the change straight away.",
   },
   {
     icon: "seti:json",
-    title: "Four client libraries",
-    text: "Rust, TypeScript, Python and Go handle login, reconnection, resubscription, acknowledgements and deduplication, each held to one shared scenario suite.",
+    title: "Clients for four languages",
+    text: "The Rust, TypeScript, Python and Go clients reconnect, resubscribe, renew tokens, acknowledge and drop duplicates for you. All four pass the same test suite.",
   },
 ] as const;
 ---
