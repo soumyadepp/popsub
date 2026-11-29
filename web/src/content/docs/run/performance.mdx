@@ -1,113 +1,189 @@
 ---
 title: Performance
-description: What one PopSub server handles on one machine, and how it compares with NATS and Mosquitto under the same load, including where it loses.
+description: What one PopSub server handles on one machine, beside Centrifugo and Soketi, and beside NATS and Mosquitto under the same loads, including where it loses.
 ---
 
 import BarChart from "../../../components/BarChart.astro";
 
 <p class="lede">
-  Measurements from one PopSub server on one machine. Every message in these tests is written to
-  its topic's log before it is delivered.
+  Measurements from one PopSub server on one machine, beside the realtime servers teams usually
+  compare it with, and beside two well-known message brokers. Every message PopSub handles here is
+  written to its topic's log before it is delivered.
 </p>
 
 ## Measured on one server
 
 | | Measured |
 |---|---|
-| Idle connections | 10,000 in 384 MiB of memory |
-| Messages to one topic | 1.9 million a second |
+| Idle connections | 10,000 in 387 MiB of memory |
+| Messages to one topic | 1.7 million a second |
 | Deliveries to 100 subscribers | 13.7 million a second |
-| Confirmed publishes, stored before the reply | 369,000 a second |
+| Confirmed publishes, stored before the reply | 373,000 a second |
 
-The rest of this page runs the same loads through NATS and Mosquitto on the same machine, and
-lists where PopSub is slower.
+## Beside Centrifugo and Soketi
 
-## Beside NATS and Mosquitto
+Both run on your own server, like PopSub. Centrifugo here keeps up to a million messages per
+channel in memory, so subscribers could recover what they missed. Soketi speaks the Pusher
+protocol and keeps no history.
 
 <div class="chart-grid">
   <BarChart
     title="One topic"
     unit="messages a second"
     rows={[
-      { name: "PopSub", value: 1901314, label: "1.9M", focus: true },
-      { name: "JetStream", value: 1542922, label: "1.5M" },
-      { name: "NATS core", value: 3360014, label: "3.4M" },
-      { name: "Mosquitto", value: 339923, label: "340K" },
-    ]}
-  />
-  <BarChart
-    title="Eight topics"
-    unit="messages a second"
-    rows={[
-      { name: "PopSub", value: 5186172, label: "5.2M", focus: true },
-      { name: "JetStream", value: 1961965, label: "2.0M" },
-      { name: "NATS core", value: 4502057, label: "4.5M" },
-      { name: "Mosquitto", value: 352791, label: "353K" },
+      { name: "PopSub", value: 1658654, label: "1.7M", focus: true },
+      { name: "Centrifugo", value: 356558, label: "357K" },
+      { name: "Soketi", value: 154848, label: "155K" },
     ]}
   />
   <BarChart
     title="Fan-out to 100 subscribers"
     unit="deliveries a second"
     rows={[
-      { name: "PopSub", value: 13695946, label: "13.7M", focus: true },
-      { name: "JetStream", value: 3528342, label: "3.5M" },
-      { name: "NATS core", value: 2969895, label: "3.0M" },
-      { name: "Mosquitto", value: 385785, label: "386K" },
+      { name: "PopSub", value: 13744069, label: "13.7M", focus: true },
+      { name: "Centrifugo", value: 4244517, label: "4.2M" },
+      { name: "Soketi", value: 265984, label: "266K" },
     ]}
   />
   <BarChart
     title="Confirmed publishing"
     unit="messages a second"
     rows={[
-      { name: "PopSub", value: 369310, label: "369K", focus: true },
-      { name: "JetStream", value: 291954, label: "292K" },
-      { name: "NATS core", value: 0, label: "", absent: "not offered" },
-      { name: "Mosquitto", value: 187123, label: "187K" },
+      { name: "PopSub", value: 373284, label: "373K", focus: true },
+      { name: "Centrifugo", value: 344544, label: "345K" },
+      { name: "Soketi", value: 0, label: "", absent: "not offered" },
+    ]}
+  />
+  <BarChart
+    title="A quiet topic beside 8 busy ones"
+    unit="median delivery time, ms"
+    better="lower"
+    rows={[
+      { name: "PopSub", value: 0.32, label: "0.32", focus: true },
+      { name: "Centrifugo", value: 1.57, label: "1.57" },
+      { name: "Soketi", value: 113.15, label: "113" },
+    ]}
+  />
+  <BarChart
+    title="16 KiB messages"
+    unit="messages a second"
+    rows={[
+      { name: "PopSub", value: 14992, label: "15K", focus: true },
+      { name: "Centrifugo", value: 52482, label: "52K" },
+      { name: "Soketi", value: 10150, label: "10K" },
+    ]}
+  />
+  <BarChart
+    title="10,000 idle connections"
+    unit="MiB of memory"
+    better="lower"
+    rows={[
+      { name: "PopSub", value: 387, label: "387", focus: true },
+      { name: "Centrifugo", value: 424, label: "424" },
+      { name: "Soketi", value: 121, label: "121" },
     ]}
   />
 </div>
 
-NATS core and Mosquitto don't store messages in these tests. JetStream does, like PopSub. With
-10,000 idle connections PopSub used 384 MiB, against 546 for NATS core, 603 for JetStream and 53
-for Mosquitto.
+In the flat-out tests both ran, Centrifugo used 1 to 5 GiB of memory, mostly the history it
+keeps. PopSub keeps its history on disk and used 20 to 380 MiB. Soketi runs as one Node.js process, so it uses
+one core however much load it gets.
+
+## Beside NATS and Mosquitto
+
+NATS core and Mosquitto don't store messages in these tests. NATS JetStream does, like PopSub.
+
+<div class="chart-grid">
+  <BarChart
+    title="One topic"
+    unit="messages a second"
+    rows={[
+      { name: "PopSub", value: 1658654, label: "1.7M", focus: true },
+      { name: "JetStream", value: 1546994, label: "1.5M" },
+      { name: "NATS core", value: 3318361, label: "3.3M" },
+      { name: "Mosquitto", value: 358025, label: "358K" },
+    ]}
+  />
+  <BarChart
+    title="Eight topics"
+    unit="messages a second"
+    rows={[
+      { name: "PopSub", value: 1647029, label: "1.6M", focus: true },
+      { name: "JetStream", value: 2010740, label: "2.0M" },
+      { name: "NATS core", value: 4428278, label: "4.4M" },
+      { name: "Mosquitto", value: 360593, label: "361K" },
+    ]}
+  />
+  <BarChart
+    title="Fan-out to 100 subscribers"
+    unit="deliveries a second"
+    rows={[
+      { name: "PopSub", value: 13744069, label: "13.7M", focus: true },
+      { name: "JetStream", value: 3097633, label: "3.1M" },
+      { name: "NATS core", value: 3617348, label: "3.6M" },
+      { name: "Mosquitto", value: 378604, label: "379K" },
+    ]}
+  />
+  <BarChart
+    title="Confirmed publishing"
+    unit="messages a second"
+    rows={[
+      { name: "PopSub", value: 373284, label: "373K", focus: true },
+      { name: "JetStream", value: 289571, label: "290K" },
+      { name: "NATS core", value: 0, label: "", absent: "not offered" },
+      { name: "Mosquitto", value: 193815, label: "194K" },
+    ]}
+  />
+</div>
+
+PopSub's eight-topic result swings between runs: three more runs gave 4.9, 2.2 and 2.3 million a
+second, while JetStream gave 1.9 to 2.0 million each time.
 
 <details>
 <summary>All the numbers</summary>
 
-| Test | PopSub | JetStream | NATS core | Mosquitto |
-|---|---:|---:|---:|---:|
-| One topic, messages a second | 1,901,314 | 1,542,922 | 3,360,014 | 339,923 |
-| Eight publishers, one topic | 2,267,515 | 1,461,050 | 1,939,848 | 346,136 |
-| Eight topics | 5,186,172 | 1,961,965 | 4,502,057 | 352,791 |
-| Fan-out to 100, deliveries a second | 13,695,946 | 3,528,342 | 2,969,895 | 385,785 |
-| Confirmed publishing, messages a second | 369,310 | 291,954 | not offered | 187,123 |
-| 10,000 idle connections, MiB | 384 | 603 | 546 | 53 |
+| Test | PopSub | Centrifugo | Soketi | JetStream | NATS core | Mosquitto |
+|---|---:|---:|---:|---:|---:|---:|
+| One topic, messages a second | 1,658,654 | 356,558 | 154,848 | 1,546,994 | 3,318,361 | 358,025 |
+| Eight publishers, one topic | 2,034,392 | 272,633 | 32,697 | 1,435,026 | 1,944,866 | 357,894 |
+| Eight topics | 1,647,029 | 510,449 | 159,540 | 2,010,740 | 4,428,278 | 360,593 |
+| Fan-out to 100, deliveries a second | 13,744,069 | 4,244,517 | 265,984 | 3,097,633 | 3,617,348 | 378,604 |
+| Fan-out to 1,000, deliveries a second | 7,090,173 | 26,393 | 252,013 | 1,478,754 | 0 | 379,685 |
+| Confirmed publishing, messages a second | 373,284 | 344,544 | not offered | 289,571 | not offered | 193,815 |
+| Confirmed, eight topics | 419,713 | 613,739 | not offered | 324,009 | not offered | 193,270 |
+| 16 KiB messages | 14,992 | 52,482 | 10,150 | 254,875 | 303,044 | 162,120 |
+| Quiet topic beside 8 busy ones, median ms | 0.32 | 1.57 | 113.15 | 0.07 | 0.08 | 0.79 |
+| 10,000 idle connections, MiB | 387 | 424 | 121 | 552 | 516 | 53 |
 
 </details>
 
 ## Where PopSub loses
 
-- **Large messages.** At 16 KiB, PopSub is behind all three. It writes each message to the operating system before delivering it, so a server crash never loses a message a subscriber saw, and at that size the disk can't keep up.
-- **Raw speed against NATS core** on a single topic: 1.9 against 3.4 million a second. NATS core keeps nothing.
-- **Latency.** A median of 0.23 ms at 1,000 messages a second, against 0.10 to 0.14 ms for the others.
-- **A quiet topic beside very busy ones.** Its median rises to about 0.8 ms when the machine is nearly saturated. NATS stays under 0.1 ms.
-- **Memory against Mosquitto,** which is tiny.
+- **Large messages.** At 16 KiB, PopSub is ahead of Soketi only. It writes each message to the operating system before delivering it, so a server crash never loses a message a subscriber saw, and at that size the disk can't keep up.
+- **Confirmed publishing across several topics.** Centrifugo confirmed 614,000 a second across eight topics, against PopSub's 420,000. Centrifugo keeps its history in memory; PopSub writes it to disk first.
+- **Raw speed against NATS core** on a single topic: 1.7 against 3.3 million a second. NATS core keeps nothing.
+- **Steadiness with several busy topics.** The same build gives a fast result or one about a third of it; see above.
+- **A quiet topic beside busy ones, against NATS.** NATS keeps it under 0.1 ms; PopSub keeps it around 0.3 ms.
+- **Memory against Mosquitto and Soketi** with idle connections.
 
 ## How it was measured
 
-- 14 CPU cores and 24 GB of memory, with the broker's data on a local SSD. The load generator ran on the same machine.
-- Each broker speaks its own protocol, with no client library in between.
+- One machine with 14 CPU cores and 24 GB of memory, with each server's data on a local SSD. The load generator ran on the same machine.
+- Each server speaks its own protocol, with no client library in between.
 - 2 seconds of warm-up, then 8 seconds measured, with a quiet disk before each test.
+- All six were measured in one session on 2026-11-29. The machine wasn't idle: other programs kept its load average around 5 to 8, rising to about 29 during the extra eight-topic runs.
 - Not measured yet: Linux, a real network, TLS, or runs longer than a few seconds.
 
 The [full results](https://github.com/soumyadepp/popsub/blob/main/docs/BENCHMARKS.md) have every
-scenario, latency percentiles, the settings that differ from defaults, and the known limits.
+scenario, latency percentiles, the settings that differ from each server's defaults, and the
+known limits.
 
 ## Run it yourself
 
 ```bash
 make bench
-make bench BENCH="--target nats-jetstream"
+make bench BENCH="--target centrifugo"
+make bench BENCH="--target soketi"
 ```
 
-You need `nats-server` or `mosquitto` installed to compare against them.
+The rivals must be installed first. Soketi needs Node 18 first on your `PATH`.

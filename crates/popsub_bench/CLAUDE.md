@@ -1,15 +1,15 @@
 # popsub_bench
 
-`popsub-bench`, the load generator behind `docs/BENCHMARKS.md`. Each scenario starts a fresh release `popsub server` as a child process, drives it over raw WebSockets, and reports publishes and deliveries a second, delivery latency, and the CPU cores and memory the server used. `--target` runs the same loads against `nats-server` (core or JetStream) or `mosquitto`, each over its own protocol.
+`popsub-bench`, the load generator behind `docs/BENCHMARKS.md`. Each scenario starts a fresh release `popsub server` as a child process, drives it over raw WebSockets, and reports publishes and deliveries a second, delivery latency, and the CPU cores and memory the server used. `--target` runs the same loads against `nats-server` (core or JetStream), `mosquitto`, `centrifugo` or Soketi, each over its own protocol.
 
 ## Files
 
 - `src/main.rs`: the CLI (`--target`, `--scenario`, `--list`, `--duration`, `--warmup`, `--payload`, `--backend`, `--server`, `--markdown`).
 - `src/scenario.rs`: `scenarios()`, the list; `Group` and `Scenario`, which describe a load; `Target` and which scenarios it `supports`; `run_load` (a steady load for a fixed window) and `run_replay` (store, restart, read back).
 - `src/load.rs`: everything that is the same for every broker. `pace` drives a publisher in three modes (`Mode::FlatOut`, `Mode::Rate`, `Mode::Confirmed`) through an `Outlet`; `SubscriberStats::delivery` counts and times a message; the `Clock`, the measurement `Window` and the payload `stamp`.
-- `src/popsub.rs`, `src/nats.rs`, `src/mqtt.rs`: one wire each. An `Outlet` that writes a publish, a `publish` that runs `pace` and counts confirmations, and a `subscribe` that reads deliveries.
+- `src/popsub.rs`, `src/nats.rs`, `src/mqtt.rs`, `src/centrifugo.rs`, `src/pusher.rs` (Soketi): one wire each. An `Outlet` that writes a publish, a `publish` that runs `pace` and counts confirmations, and a `subscribe` that reads deliveries.
 - `src/conn.rs`: PopSub connection setup: `login`, `open`, `subscribe`, `create_account`.
-- `src/server.rs`: `ServerProcess` (start PopSub, NATS or Mosquitto; restart; kill on drop) and CPU and memory readings of a process.
+- `src/server.rs`: `ServerProcess` (start PopSub, NATS, Mosquitto, Centrifugo or Soketi; restart; kill on drop) and CPU and memory readings of a process.
 - `src/report.rs`: the text table, the Markdown table and the notes.
 - `src/tests.rs`: unit tests for the parts that don't need a server.
 
@@ -26,11 +26,12 @@
 - **Check the load generator isn't the limit.** The `loadgen cores` column is there for that. A scenario where it is close to the cores the machine has measures the load generator.
 - Benchmark topics and payloads contain no characters JSON escapes. `Incoming` borrows them, and acknowledgements write the topic back unescaped.
 - One account per publisher, since the publish limiter is keyed by account. Subscribers share `bench-sub`.
+- Centrifugo requires an id on every client command and answers each publish, with ids that must fit in 32 bits. Soketi's publishers send client events, which need a signed subscription to a private channel first and are never echoed back to the sender. Soketi runs as one Node process (Node 18, for its WebSocket library), so its `server cores` stays near 1.
 - A new scenario gets a line in the table in `docs/BENCHMARKS.md`, and numbers in the docs are only replaced by a full run on one machine, never mixed.
 
 ## Run
 
 - `make bench` builds the release binaries, raises the open file limit and runs everything (about six minutes).
-- `make bench BENCH="--target nats"` runs the comparable scenarios against `nats-server`. The other targets are `nats-jetstream` and `mosquitto`; each needs its server installed.
+- `make bench BENCH="--target nats"` runs the comparable scenarios against `nats-server`. The other targets are `nats-jetstream`, `mosquitto`, `centrifugo` and `soketi`; each needs its server installed (Soketi with Node 18 first on `PATH`).
 - `make bench BENCH="--scenario one-topic --scenario fanout-100"` runs some. `target/release/popsub-bench --list` names them.
 - Quit other heavy programs first. The load generator shares the machine with the server.
