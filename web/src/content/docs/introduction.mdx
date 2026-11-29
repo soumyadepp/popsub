@@ -1,14 +1,14 @@
 ---
 title: What is PopSub?
-description: PopSub is a message broker. Programs send messages to named topics, and every program listening on a topic gets them, even if it was offline when they were sent.
+description: PopSub is a self-hosted realtime server. Programs send messages to named topics, and every program listening on a topic gets them, even if it was offline when they were sent.
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 <p class="lede">
-  PopSub is a message broker: a small server that passes messages between your programs. One
-  program publishes a message to a named topic, and every program subscribed to that topic
-  receives it.
+  PopSub is a realtime server you run yourself. It passes messages between your app's browsers,
+  phones and services: one program publishes a message to a named topic, and every program
+  subscribed to that topic receives it.
 </p>
 
 That pattern is called publish/subscribe, or pub/sub. It's how a chat app shows a new message
@@ -48,15 +48,17 @@ own. Anything else that can open a WebSocket and parse JSON can use it too.
 
 PopSub is a good fit when:
 
-- You run a small or medium application on one machine and want realtime messaging with a
-  written-down delivery guarantee.
+- You're adding chat, notifications, live dashboards or activity feeds to an app, and users
+  shouldn't miss messages when their connection drops.
+- You want to run one server yourself instead of paying a service per message or connection.
 - Your browsers, services and workers are in different languages and need one place to meet.
 - A worker that restarts, or a phone that drops off the network, must not miss messages.
 
 Look elsewhere when:
 
 - You need more than one server for redundancy or throughput. PopSub is a single process; use
-  NATS JetStream or Kafka.
+  Centrifugo, NATS JetStream or Kafka.
+- You need presence ("who's online"). It isn't built yet.
 - Your devices only speak MQTT. Use Mosquitto or EMQX.
 - You need a stable API today. PopSub is at version 0.x and still changing. See
   [Status and comparisons](/help/status-and-comparisons/).

@@ -1,0 +1,95 @@
+---
+/**
+ * The home page's reasons to use PopSub. Each claim matches the design doc and the measured
+ * benchmarks.
+ */
+const outcomes = [
+  {
+    title: "Users get what they missed",
+    text: "Each topic is a numbered log on disk. When a phone loses signal or the server restarts, the client asks for everything after the last message it saw, and gets it in order before anything new.",
+    note: "There's no Redis or database to run next to it.",
+  },
+  {
+    title: "Users sign in through your app",
+    text: "Your backend signs a short-lived token listing the topics a user may read and write. The client libraries fetch a new one before it expires, on the same connection.",
+    note: "You don't create PopSub accounts for your users.",
+    link: { href: "/run/backend-tokens/", text: "Set up tokens" },
+  },
+  {
+    title: "It runs on one small server",
+    text: "The server is one binary and a data folder. You pay for the machine, whatever your message count, and you can back it up while it runs.",
+    note: "In our benchmark it held 10,000 idle connections in 384 MiB.",
+    link: { href: "/run/performance/", text: "See the measurements" },
+  },
+];
+---
+
+<div class="outcomes not-content">
+  {
+    outcomes.map((o) => (
+      <article class="outcome">
+        <h3>{o.title}</h3>
+        <p class="text">{o.text}</p>
+        <p class="note">{o.note}</p>
+        {o.link && (
+          <a class="more" href={o.link.href}>
+            {o.link.text} →
+          </a>
+        )}
+      </article>
+    ))
+  }
+</div>
+
+<style>
+  .outcomes {
+    display: grid;
+    gap: 0.75rem;
+    grid-template-columns: 1fr;
+  }
+  @media (min-width: 56rem) {
+    .outcomes {
+      grid-template-columns: repeat(3, 1fr);
+    }
+  }
+  .outcome {
+    display: flex;
+    flex-direction: column;
+    padding: 1.6rem 1.6rem 1.5rem;
+    border: 1px solid var(--pop-border);
+    border-radius: var(--pop-radius-xl);
+    background: var(--pop-panel);
+  }
+  h3 {
+    margin: 0 0 0.5rem;
+    color: var(--pop-ink);
+    font-family: var(--pop-font-display);
+    font-size: var(--sl-text-lg);
+    font-weight: 550;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+  }
+  .text {
+    margin: 0;
+    color: var(--pop-muted);
+    font-size: var(--sl-text-sm);
+    line-height: 1.65;
+  }
+  .note {
+    margin: 1rem 0 0;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--pop-border);
+    color: var(--pop-ink);
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
+  }
+  .more {
+    margin-top: 0.6rem;
+    color: var(--pop-muted);
+    font-size: var(--sl-text-sm);
+    text-decoration: none;
+  }
+  .more:hover {
+    color: var(--pop-ink);
+  }
+</style>

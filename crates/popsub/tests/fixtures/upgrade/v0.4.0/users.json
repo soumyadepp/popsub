@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "users": [
+    {
+      "username": "admin",
+      "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$id/H+DdKuO0NujfAKV2gJQ$qQP98Sy0X4StGRSkl0Rn3ds9EwCJWwmNLlTwczARC4s",
+      "role": {
+        "type": "admin"
+      },
+      "enabled": true,
+      "created_at": 1795933883,
+      "token_version": 0
+    },
+    {
+      "username": "gone",
+      "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$HK5QAEzXF7VNXa3RseXtpA$ntwqDtP8iwKHg89svMDVB648RDmhEZMPmyoOb3GPMd4",
+      "role": {
+        "type": "admin"
+      },
+      "enabled": false,
+      "created_at": 1795933884,
+      "token_version": 0
+    },
+    {
+      "username": "rita",
+      "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$Zh7Jxtw5b7RpL/A0N/eJJg$gUKCM9b+36yT7HaXM8vlaY6NZTUgcNzKS2abbMMyZUI",
+      "role": {
+        "type": "user",
+        "allowed_topics": [
+          {
+            "pattern": "news/#",
+            "can_subscribe": true,
+            "can_publish": false
+          },
+          {
+            "pattern": "rita/#",
+            "can_subscribe": true,
+            "can_publish": true
+          }
+        ]
+      },
+      "enabled": true,
+      "created_at": 1795933883,
+      "token_version": 0
+    },
+    {
+      "username": "viewer",
+      "password_hash": "$argon2id$v=19$m=19456,t=2,p=1$pcp9tw/n9s7+syj78u5AuA$yU11ZJGK2OhEJXuhdQ0pkIj64o9Ov7IFOQPOgqg8nwg",
+      "role": {
+        "type": "readonly",
+        "allowed_topics": [
+          "metrics/#"
+        ]
+      },
+      "enabled": true,
+      "created_at": 1795933884,
+      "token_version": 0
+    }
+  ]
+}

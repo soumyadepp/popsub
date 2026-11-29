@@ -27,7 +27,7 @@ cargo run -p popsub -- server
 | What | How |
 |---|---|
 | Server, prebuilt | Download a `.tar.gz` for Linux (x86_64, aarch64) or macOS (Apple silicon) from [Releases](https://github.com/soumyadepp/popsub/releases), check it against its `.sha256`, and run `./popsub server` |
-| Server, container | `docker run -p 8080:8080 -v popsub-data:/data -v popsub-backups:/backups -e SERVER__JWT_SECRET=... -e SERVER_PASSWORD=... ghcr.io/soumyadepp/popsub:0.2` |
+| Server, container | `docker run -p 8080:8080 -v popsub-data:/data -v popsub-backups:/backups -e SERVER__JWT_SECRET=... -e SERVER_PASSWORD=... ghcr.io/soumyadepp/popsub:0.4` |
 | Rust client | `cargo add popsub_sdk` |
 | TypeScript client | `npm install popsub` |
 | Python client | `pip install popsub` |

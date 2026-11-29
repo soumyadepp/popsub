@@ -8,14 +8,14 @@ import TerminalDemo from "./TerminalDemo.astro";
 
 const { data } = Astro.locals.starlightRoute.entry;
 const { title = data.title, tagline, actions = [] } = data.hero || {};
-const pullCommand = "docker pull ghcr.io/soumyadepp/popsub:0.2";
+const pullCommand = "docker pull ghcr.io/soumyadepp/popsub:0.4";
 ---
 
 <section class="hero">
   <div class="copy">
     <div class="top">
       <div>
-        <p class="eyebrow"><span class="tag">0.2</span>Open source, written in Rust, Apache-2.0</p>
+        <p class="eyebrow"><span class="tag">0.4</span>Self-hosted realtime messaging, open source, Apache-2.0</p>
         <h1 id="_top" data-page-title set:html={title} />
       </div>
       <div>

@@ -1,33 +1,29 @@
 ---
 /**
- * When to use PopSub and when not to, in the README's own terms.
+ * What PopSub is for, and one line pointing at what it doesn't do yet, in the README's own
+ * terms.
  */
 ---
 
 <div class="panels not-content">
   <section class="panel good">
-    <h3>A good fit</h3>
+    <h3>Use it for</h3>
     <ul>
-      <li>Small applications that want durable realtime messaging on one machine.</li>
-      <li>Browsers, services and workers in different languages on one broker.</li>
-      <li>Teams that want delivery guarantees written down precisely.</li>
-    </ul>
-  </section>
-  <section class="panel elsewhere">
-    <h3>Look elsewhere</h3>
-    <ul>
-      <li>Replication or high throughput today: NATS JetStream or Kafka.</li>
-      <li>Devices that only speak MQTT: Mosquitto or EMQX.</li>
-      <li>A stable API: PopSub is 0.x, and the <a href="https://github.com/soumyadepp/popsub/blob/main/docs/DESIGN.md#12-known-gaps-in-priority-order">known gaps</a> are listed in priority order.</li>
+      <li>Chat, notifications, live dashboards and activity feeds, with up to tens of thousands of users online.</li>
+      <li>Moving off Pusher or socket.io when users miss messages, or when the bill grows with your connection count.</li>
+      <li>Connecting browsers, phones, services and workers written in different languages.</li>
     </ul>
   </section>
 </div>
-
+<p class="elsewhere not-content">
+  Need more than one server? Use Centrifugo or a hosted service. Everything PopSub doesn't do yet
+  is in the <a href="/help/status-and-comparisons/#whats-missing">known gaps</a>.
+</p>
 <style>
   .panels {
     display: grid;
     gap: 0.75rem;
-    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
   }
   .panel {
     padding: 1.5rem 1.6rem;
@@ -36,7 +32,10 @@
     background: var(--pop-panel);
   }
   .elsewhere {
-    background: var(--pop-bg);
+    margin: 1rem 0 0;
+    color: var(--pop-muted);
+    font-size: var(--sl-text-sm);
+    text-align: center;
   }
   h3 {
     margin: 0 0 0.85rem;
