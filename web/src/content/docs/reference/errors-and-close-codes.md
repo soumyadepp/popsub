@@ -48,6 +48,10 @@ The connection stays open after these.
 A confirmed publish that got `storage_unavailable` was not stored, so retry it with the same
 `message_id`.
 
+A publish refused over HTTP carries the same code in a JSON body, with an HTTP status such as
+403 for `not_authorized`. The statuses are listed in
+[Publish from your backend](/examples/publish-from-backend/#over-http).
+
 ## Errors that close the connection
 
 The server sends the error, then closes with the code shown.

@@ -107,6 +107,19 @@ Set `server.health_address`, such as `0.0.0.0:9091`, to serve two plain HTTP end
 On Ctrl+C or `SIGTERM` (what `docker stop` and Kubernetes send), readiness turns to 503 and every
 client is told `going_away` before the process exits.
 
+## HTTP publish
+
+Off by default. To let your backend publish with one HTTP request, add to the `docker run`
+above:
+
+```bash
+-p 8081:8081 -e SERVER__HTTP_ADDRESS=0.0.0.0:8081
+```
+
+- It uses TLS whenever PopSub serves TLS itself, with the same certificate.
+- Behind a reverse proxy that terminates TLS, route `/v1/publish` to port 8081.
+- Requests need a Bearer token. See [Publish from your backend](/examples/publish-from-backend/#over-http).
+
 ## Metrics, traces and logs
 
 PopSub exports all three with OpenTelemetry, over OTLP (HTTP and protobuf). Turn it on:
