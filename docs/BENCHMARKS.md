@@ -97,7 +97,7 @@ PopSub swings by a factor of three on the same build, where NATS and Centrifugo 
 
 ### The machine
 
-- Apple M4 Pro, 14 cores (10 performance, 4 efficiency), 24 GB, macOS 27.0, on mains power
+- 14 cores (10 performance, 4 efficiency), 24 GB, macOS 27.0, on mains power
 - PopSub: the `file` backend with `buffered` durability, on the internal SSD
 - NATS: `nats-server` 2.15.3. JetStream uses a file stream with one subject per topic
 - Mosquitto: 2.1.4
