@@ -1,8 +1,13 @@
 # Benchmarks
 
-What one PopSub server does on one machine, measured with `popsub-bench` (`crates/popsub_bench`): before and after the 0.3.0 performance work, and beside NATS and Mosquitto under the same loads.
+What one PopSub server does on one machine, measured with `popsub-bench` (`crates/popsub_bench`): before and after the 0.3.0 performance work, beside NATS and Mosquitto, and beside the self-hosted realtime servers Centrifugo and Soketi, under the same loads.
 
-Every number on this page is from one run on one laptop, on 2026-11-27, with the load generator on the same machine. Read them as "roughly this, on this hardware". Where PopSub loses, the page says so.
+The page has two runs on the same laptop, with the load generator on the same machine. Their numbers are never mixed in one table.
+
+- **2026-11-27**: PopSub 0.2.0 and now, NATS and Mosquitto. The [summary](#summary) and the sections from [Results](#results) to [Full results](#full-results) use this run.
+- **2026-11-29**: PopSub, Centrifugo, Soketi, NATS and Mosquitto, all six in one session. [Beside Centrifugo and Soketi](#beside-centrifugo-and-soketi-2026-11-29) and [Full results, 2026-11-29](#full-results-2026-11-29) use this run, and so does the site's performance page.
+
+Read them as "roughly this, on this hardware". Where PopSub loses, the page says so.
 
 ## Summary
 
@@ -27,6 +32,57 @@ Against the other brokers, on the same machine in the same run:
 
 [Where PopSub loses](#where-popsub-loses) and [Known limits](#known-limits) have the detail.
 
+## Beside Centrifugo and Soketi, 2026-11-29
+
+Centrifugo and Soketi are what teams usually self-host for realtime features, so this run adds them. Every server ran the same scenarios, one after another, in one session. Centrifugo kept history in memory; Soketi keeps none. NATS and Mosquitto were run again so all six numbers come from the same session.
+
+| What | PopSub | Centrifugo | Soketi | NATS JetStream | NATS core | Mosquitto |
+|---|---:|---:|---:|---:|---:|---:|
+| One topic, messages a second | 1,658,654 | 356,558 | 154,848 | 1,546,994 | 3,318,361 | 358,025 |
+| Eight publishers, one topic | 2,034,392 | 272,633 | 32,697 | 1,435,026 | 1,944,866 | 357,894 |
+| Eight topics | 1,647,029 | 510,449 | 159,540 | 2,010,740 | 4,428,278 | 360,593 |
+| 1 KiB payloads | 374,303 | 223,120 | 81,830 | 1,165,314 | 2,502,865 | 327,088 |
+| 16 KiB payloads | 14,992 | 52,482 | 10,150 | 254,875 | 303,044 | 162,120 |
+| Fan-out to 100, deliveries a second | 13,744,069 | 4,244,517 | 265,984 | 3,097,633 | 3,617,348 | 378,604 |
+| Fan-out to 1,000, deliveries a second | 7,090,173 | 26,393 | 252,013 | 1,478,754 | 0 | 379,685 |
+| Confirmed publishing, one topic | 373,284 | 344,544 | not offered | 289,571 | not offered | 193,815 |
+| Confirmed publishing, eight topics | 419,713 | 613,739 | not offered | 324,009 | not offered | 193,270 |
+| Median latency at 1,000 a second, ms | 0.17 | 0.17 | 0.14 | 0.15 | 0.14 | 0.11 |
+| Quiet topic beside 8 busy ones, median ms | 0.32 | 1.57 | 113.15 | 0.07 | 0.08 | 0.79 |
+| Quiet topic beside a flat-out fan-out, median ms | 0.39 | 692.22 | 3,670.01 | 0.08 | 0.04 | 56.06 |
+| 10,000 idle connections, MiB | 387 | 424 | 121 | 552 | 516 | 53 |
+
+Against Centrifugo:
+
+- **Ahead** on one topic, eight publishers, eight topics, 1 KiB payloads, every fan-out, confirmed publishing on one topic, a quiet topic beside busy ones, and idle memory.
+- **Behind** on 16 KiB payloads (15,000 against 52,000), on confirmed publishing across eight topics (420,000 against 614,000), and on a quiet topic alone (a median of 0.33 ms against 0.24). Centrifugo keeps its history in memory; PopSub writes every message to its log first.
+- Centrifugo didn't deliver everything before the drain gave up in `fanout-100`, `fanout-1000`, `topics-8` (624,000 published a second, 510,000 delivered) and both quiet-beside scenarios. In the flat-out scenarios both ran it used 1 to 5 GiB of memory, against PopSub's 20 to 380 MiB.
+
+Against Soketi:
+
+- **Ahead** on every throughput test. Soketi runs as one Node.js process, so it used one core in every scenario.
+- **Behind** on idle memory (121 MiB for 10,000 connections against 387) and on a quiet topic alone (0.33 ms against 0.25).
+- Soketi's quiet topic waited a median of 113 ms beside eight busy topics and 3.7 seconds beside a flat-out fan-out.
+
+Against JetStream, PopSub is ahead on one topic, eight publishers, two topics, every fan-out and confirmed publishing, and behind on 1 KiB and 16 KiB payloads, four and eight topics, and latency beside busy topics. NATS core is ahead on most tests that don't fan out, and keeps nothing. Mosquitto is behind on throughput everywhere except 16 KiB payloads, and needs far less memory.
+
+### How steady these numbers are
+
+The machine wasn't idle. Other programs kept its load average at 5 to 8 for the full runs (`uptime` before and after each set), rising to 11 before and 29 after the repeats below.
+
+`topics-8`, run three more times for each server after the full runs:
+
+| Server | Full run | Repeat 1 | Repeat 2 | Repeat 3 |
+|---|---:|---:|---:|---:|
+| PopSub | 1,647,029 | 4,852,048 | 2,198,881 | 2,349,880 |
+| Centrifugo | 510,449 | 516,471 | 508,710 | 505,062 |
+| Soketi | 159,540 | 102,948 | 99,768 | 98,368 |
+| NATS JetStream | 2,010,740 | 2,007,832 | 1,896,796 | 1,915,984 |
+| NATS core | 4,428,278 | 4,414,744 | 4,387,844 | 4,448,049 |
+| Mosquitto | 360,593 | 351,960 | 237,704 | 240,144 |
+
+PopSub swings by a factor of three on the same build, where NATS and Centrifugo stay within a few percent. Its other disk-heavy results moved against 27 November too: 1 KiB payloads gave 374,000 against 1.19 million, `topics-1000` 30,000 against 409,000, and `fanout-1000` 7.1 million against 3.6 million. [Known limits](#known-limits) covers the disk's part in this. The rest is unexplained, and this run doesn't settle it.
+
 ## How it is measured
 
 - Each scenario starts a fresh broker process with its own data directory. For PopSub that is a release build of `popsub server`.
@@ -45,6 +101,8 @@ Against the other brokers, on the same machine in the same run:
 - PopSub: the `file` backend with `buffered` durability, on the internal SSD
 - NATS: `nats-server` 2.15.3. JetStream uses a file stream with one subject per topic
 - Mosquitto: 2.1.4
+- Centrifugo: 6.10.3, the release binary, with history in memory (2026-11-29 only)
+- Soketi: 1.6.1 on Node.js 18.20.8, run directly rather than in Docker, which on macOS adds a virtual machine (2026-11-29 only)
 
 ### What differs from a default server
 
@@ -214,6 +272,8 @@ Each of these was found with a profile of the server or a measurement under one 
 
 ## Full results
 
+From the 2026-11-27 run.
+
 ### PopSub now
 
 | Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
@@ -371,6 +431,188 @@ Each of these was found with a profile of the server or a measurement under one 
 | `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.80 | 1.33 | 1.70 | 1.00 | 4 | 0.77 |
 | `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 379,888 | 380,514 | - | - | - | 1.00 | 4 | 0.77 |
 | `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.13 | 5.66 | 12.35 | 0.01 | 53 | 0.07 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.01 | 53 | 0.07 |
+
+## Full results, 2026-11-29
+
+Every server in one session, one after another. A scenario a server can't run fairly is left out of its table (`Target::supports`). Not every publish reached every subscriber before the drain gave up in these: PopSub `fanout-1000` and `quiet-beside-fanout`; Centrifugo `fanout-100`, `fanout-1000`, `topics-8`, `quiet-beside-fanout` and `quiet-beside-topics`; both NATS modes `fanout-1000` and `quiet-beside-fanout`.
+
+### PopSub, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 1,658,536 | 1,658,654 | - | - | - | 2.09 | 239 | 1.08 |
+| `one-topic-qos1` | all | 1 topic, 1 publisher, 1 subscriber | QoS 1, 64 in flight | 373,284 | 373,284 | 0.14 | 0.22 | 8.57 | 2.48 | 190 | 1.06 |
+| `one-topic-default-retention` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 1,690,976 | 1,691,477 | - | - | - | 2.34 | 16 | 1.05 |
+| `one-topic-memory` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 1,794,280 | 1,794,209 | - | - | - | 2.86 | 1332 | 1.31 |
+| `one-topic-qos1-synced` | all | 1 topic, 1 publisher, 1 subscriber | QoS 1, 64 in flight | 7,875 | 7,875 | 7.93 | 12.67 | 19.33 | 0.18 | 37 | 0.08 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 374,992 | 374,303 | - | - | - | 0.71 | 20 | 0.31 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 14,991 | 14,992 | - | - | - | 0.25 | 37 | 0.10 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 2,035,224 | 2,034,392 | - | - | - | 2.68 | 305 | 1.29 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 668,248 | 6,684,444 | - | - | - | 2.88 | 336 | 3.71 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 136,320 | 13,744,069 | - | - | - | 2.63 | 139 | 9.09 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 11,328 | 7,090,173 | - | - | - | 2.25 | 382 | 4.13 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 3,355,510 | 3,355,877 | - | - | - | 4.41 | 170 | 2.44 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 1,500,992 | 1,500,743 | - | - | - | 2.19 | 182 | 1.48 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 1,647,024 | 1,647,029 | - | - | - | 2.35 | 70 | 1.59 |
+| `topics-8-qos1` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 1, 64 in flight | 419,713 | 419,741 | 1.77 | 6.37 | 30.46 | 8.57 | 151 | 1.55 |
+| `topics-1000` | all | 1,000 topics, 8 publishers roaming, 1 subscriber each | QoS 0, flat out | 34,920 | 29,951 | - | - | - | 3.57 | 184 | 0.07 |
+| `wildcard-100` | all | 100 topics, 4 publishers roaming, 1 wildcard subscriber | QoS 0, flat out | 679,342 | 679,247 | - | - | - | 10.53 | 525 | 0.72 |
+| `shared-4` | all | 1 topic, 1 publisher, 4 subscribers sharing | QoS 1, 64 in flight | 120,425 | 120,426 | 0.45 | 7.55 | 14.08 | 3.21 | 72 | 1.16 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.17 | 0.52 | 6.37 | 0.09 | 32 | 0.05 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 9,999 | 9,999 | 0.15 | 0.28 | 3.34 | 0.11 | 38 | 0.05 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 99,996 | 0.34 | 2.73 | 10.75 | 0.83 | 37 | 0.70 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.33 | 2.13 | 15.68 | 0.05 | 12 | 0.04 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.39 | 268.29 | 348.16 | 1.20 | 329 | 2.41 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 4,640 | 4,200,866 | - | - | - | 1.20 | 329 | 2.41 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 3.58 | 4.70 | 9.47 | 4.03 | 54 | 3.53 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 300,034 | 4.83 | 8.03 | 15.49 | 4.03 | 54 | 3.53 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.32 | 3.97 | 23.81 | 6.96 | 131 | 4.89 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 4,977,410 | 4,977,203 | - | - | - | 6.96 | 131 | 4.89 |
+| `slow-consumer` | fast | 1 topic, 1 publisher, 4 subscribers, 1 slow subscriber | QoS 0, 2000/s | 2,000 | 8,000 | 0.28 | 2.08 | 26.50 | 0.21 | 16 | 0.16 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.35 | 6.14 | 11.84 | 0.05 | 387 | 0.08 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.05 | 387 | 0.08 |
+| `replay-200k` | all | 1 topic, 200,001 stored messages, 1 subscriber from seq 1 | store, then replay | 1,785,033 | 2,630,893 | - | - | - | 1.71 | 119 | 0.92 |
+
+### Centrifugo, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 356,568 | 356,558 | - | - | - | 3.58 | 984 | 1.62 |
+| `one-topic-qos1` | all | 1 topic, 1 publisher, 1 subscriber | QoS 1, 64 in flight | 344,544 | 344,544 | 0.17 | 0.33 | 1.90 | 3.55 | 997 | 1.81 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 223,120 | 223,120 | - | - | - | 3.11 | 2700 | 1.43 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 52,483 | 52,482 | - | - | - | 2.41 | 3372 | 1.32 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 272,583 | 272,633 | - | - | - | 4.45 | 991 | 1.91 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 150,392 | 1,503,750 | - | - | - | 6.42 | 1007 | 1.67 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 45,880 | 4,244,517 | - | - | - | 5.80 | 987 | 1.99 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 12,104 | 26,393 | - | - | - | 1.71 | 2592 | 0.20 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 303,104 | 302,672 | - | - | - | 3.25 | 1904 | 1.06 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 328,742 | 328,257 | - | - | - | 3.72 | 2772 | 0.83 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 623,738 | 510,449 | - | - | - | 6.24 | 4596 | 1.12 |
+| `topics-8-qos1` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 1, 64 in flight | 613,739 | 613,727 | 0.84 | 2.24 | 40.19 | 8.03 | 5020 | 2.57 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.17 | 0.81 | 9.79 | 0.12 | 80 | 0.09 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 10,000 | 10,000 | 0.25 | 1.26 | 8.32 | 0.35 | 145 | 0.15 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 100,000 | 0.48 | 1.44 | 5.38 | 1.18 | 81 | 0.85 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.24 | 0.79 | 4.45 | 0.05 | 66 | 0.05 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 201 | 692.22 | 3325.95 | 3375.10 | 3.92 | 1962 | 0.84 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 3,744 | 1,754,978 | - | - | - | 3.92 | 1962 | 0.84 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 26.37 | 69.12 | 118.78 | 4.58 | 125 | 1.97 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 300,513 | 28.03 | 58.88 | 102.91 | 4.58 | 125 | 1.97 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 1.57 | 342.01 | 395.26 | 6.59 | 4985 | 1.31 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 776,328 | 283,410 | - | - | - | 6.59 | 4985 | 1.31 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.16 | 4.03 | 7.42 | 0.02 | 424 | 0.04 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.02 | 424 | 0.04 |
+
+### Soketi, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 154,792 | 154,848 | - | - | - | 1.02 | 92 | 0.70 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 81,936 | 81,830 | - | - | - | 1.01 | 96 | 0.52 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 10,148 | 10,150 | - | - | - | 1.01 | 109 | 0.11 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 36,296 | 32,697 | - | - | - | 1.00 | 100 | 1.42 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 25,592 | 254,882 | - | - | - | 1.01 | 92 | 1.59 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 3,240 | 265,984 | - | - | - | 1.00 | 109 | 1.70 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 176 | 252,013 | - | - | - | 1.00 | 128 | 1.58 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 162,872 | 162,068 | - | - | - | 1.02 | 97 | 0.71 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 162,992 | 160,049 | - | - | - | 1.01 | 92 | 0.71 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 164,184 | 159,540 | - | - | - | 1.01 | 92 | 0.71 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.14 | 0.60 | 10.24 | 0.11 | 88 | 0.07 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 10,000 | 10,000 | 0.27 | 0.90 | 7.68 | 0.26 | 91 | 0.18 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 99,989 | 0.64 | 1.32 | 3.95 | 0.61 | 96 | 0.96 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.25 | 0.66 | 9.28 | 0.06 | 87 | 0.04 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 183 | 3670.01 | 7274.49 | 7340.03 | 1.00 | 127 | 1.56 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 160 | 245,184 | - | - | - | 1.00 | 127 | 1.56 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 186 | 544.77 | 1810.43 | 1884.16 | 1.01 | 128 | 1.54 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 239,911 | 1253.38 | 2015.23 | 2039.81 | 1.01 | 128 | 1.54 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 198 | 113.15 | 234.50 | 247.81 | 1.01 | 92 | 0.71 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 159,248 | 156,960 | - | - | - | 1.01 | 92 | 0.71 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.24 | 5.73 | 10.81 | 0.06 | 121 | 0.07 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.06 | 121 | 0.07 |
+
+### NATS JetStream, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 1,547,093 | 1,546,994 | - | - | - | 3.23 | 145 | 0.80 |
+| `one-topic-qos1` | all | 1 topic, 1 publisher, 1 subscriber | QoS 1, 64 in flight | 289,571 | 289,579 | 0.06 | 0.10 | 1.46 | 1.29 | 49 | 0.21 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 1,165,552 | 1,165,314 | - | - | - | 3.18 | 453 | 0.80 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 254,888 | 254,875 | - | - | - | 2.68 | 560 | 1.00 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 1,434,884 | 1,435,026 | - | - | - | 6.30 | 146 | 0.72 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 455,040 | 4,306,926 | - | - | - | 3.96 | 1055 | 5.18 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 29,840 | 3,097,633 | - | - | - | 5.33 | 970 | 1.68 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 1,480,336 | 1,478,754 | - | - | - | 3.20 | 157 | 0.78 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 1,740,824 | 1,740,830 | - | - | - | 4.95 | 149 | 1.34 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 1,960,970 | 1,960,814 | - | - | - | 6.73 | 150 | 1.92 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 2,010,683 | 2,010,740 | - | - | - | 8.33 | 154 | 2.37 |
+| `topics-8-qos1` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 1, 64 in flight | 324,009 | 323,972 | 0.34 | 0.62 | 1.01 | 2.37 | 53 | 0.69 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.15 | 0.75 | 10.43 | 0.15 | 27 | 0.07 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 10,001 | 9,999 | 0.17 | 1.01 | 12.67 | 0.30 | 47 | 0.08 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 100,006 | 0.53 | 1.45 | 3.68 | 1.56 | 43 | 0.84 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.21 | 0.80 | 8.83 | 0.06 | 18 | 0.04 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.08 | 0.69 | 0.94 | 2.26 | 157 | 0.33 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 2,281,304 | 0 | - | - | - | 2.26 | 157 | 0.33 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 24.32 | 47.36 | 63.74 | 5.38 | 109 | 2.32 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 300,071 | 26.11 | 46.08 | 73.73 | 5.38 | 109 | 2.32 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.07 | 0.28 | 10.05 | 8.45 | 156 | 2.50 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 1,983,773 | 1,983,416 | - | - | - | 8.45 | 156 | 2.50 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.21 | 5.70 | 9.92 | 0.08 | 552 | 0.08 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.08 | 552 | 0.08 |
+
+### NATS core, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 3,320,096 | 3,318,361 | - | - | - | 2.12 | 27 | 1.28 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 2,502,878 | 2,502,865 | - | - | - | 2.14 | 27 | 1.32 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 303,024 | 303,044 | - | - | - | 2.28 | 117 | 1.60 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 1,944,416 | 1,944,866 | - | - | - | 4.85 | 28 | 0.86 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 500,152 | 4,775,604 | - | - | - | 0.96 | 1046 | 7.68 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 38,216 | 3,617,348 | - | - | - | 6.11 | 1432 | 2.00 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 5,947,104 | 0 | - | - | - | 1.21 | 103 | 1.20 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 3,785,728 | 3,785,552 | - | - | - | 3.83 | 29 | 2.38 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 4,315,478 | 4,314,555 | - | - | - | 5.89 | 33 | 3.42 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 4,426,970 | 4,428,278 | - | - | - | 7.46 | 32 | 3.54 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.14 | 0.46 | 14.08 | 0.11 | 21 | 0.07 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 10,000 | 10,000 | 0.14 | 1.29 | 15.04 | 0.10 | 23 | 0.07 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 99,986 | 0.45 | 1.82 | 7.84 | 1.13 | 33 | 0.62 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.17 | 0.62 | 6.46 | 0.03 | 18 | 0.04 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.04 | 4.93 | 8.96 | 1.25 | 104 | 0.94 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 6,348,680 | 0 | - | - | - | 1.25 | 104 | 0.94 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 23.68 | 51.20 | 64.77 | 5.44 | 105 | 2.35 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 300,355 | 25.47 | 50.17 | 78.85 | 5.44 | 105 | 2.35 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.08 | 0.67 | 4.74 | 7.49 | 34 | 3.65 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 4,383,652 | 4,383,410 | - | - | - | 7.49 | 34 | 3.65 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.14 | 5.02 | 7.68 | 0.05 | 516 | 0.06 |
+| `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.05 | 516 | 0.06 |
+
+### Mosquitto, 2026-11-29
+
+| Scenario | Group | Load | Mode | Publishes/s | Deliveries/s | p50 ms | p99 ms | Max ms | Server cores | Server MiB | Loadgen cores |
+|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `one-topic` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 358,056 | 358,025 | - | - | - | 1.00 | 4 | 0.70 |
+| `one-topic-qos1` | all | 1 topic, 1 publisher, 1 subscriber | QoS 1, 64 in flight | 193,815 | 148,746 | 1384.45 | 2326.53 | 2342.91 | 1.00 | 262 | 0.85 |
+| `payload-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 327,192 | 327,088 | - | - | - | 1.00 | 4 | 0.71 |
+| `payload-16k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, flat out | 162,114 | 162,120 | - | - | - | 1.00 | 4 | 0.83 |
+| `fanin-8` | all | 1 topic, 8 publishers, 1 subscriber | QoS 0, flat out | 357,384 | 357,894 | - | - | - | 1.00 | 4 | 0.69 |
+| `fanout-10` | all | 1 topic, 1 publisher, 10 subscribers | QoS 0, flat out | 36,272 | 362,646 | - | - | - | 1.00 | 4 | 1.64 |
+| `fanout-100` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, flat out | 4,632 | 378,604 | - | - | - | 1.00 | 4 | 1.69 |
+| `fanout-1000` | all | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 472 | 379,685 | - | - | - | 1.00 | 9 | 1.69 |
+| `topics-2` | all | 2 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 360,920 | 360,727 | - | - | - | 1.00 | 4 | 0.73 |
+| `topics-4` | all | 4 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 359,760 | 359,888 | - | - | - | 1.00 | 4 | 0.73 |
+| `topics-8` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 361,496 | 360,593 | - | - | - | 1.00 | 4 | 0.74 |
+| `topics-8-qos1` | all | 8 topics, 1 publisher each, 1 subscriber each | QoS 1, 64 in flight | 193,270 | 148,572 | 1400.83 | 2326.53 | 2375.68 | 1.00 | 262 | 0.85 |
+| `rate-1k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 1000/s | 1,000 | 1,000 | 0.11 | 0.45 | 9.60 | 0.03 | 4 | 0.07 |
+| `rate-10k` | all | 1 topic, 1 publisher, 1 subscriber | QoS 0, 10000/s | 10,001 | 10,001 | 0.17 | 1.05 | 6.91 | 0.13 | 4 | 0.13 |
+| `fanout-100-rate-1k` | all | 1 topic, 1 publisher, 100 subscribers | QoS 0, 1000/s | 1,000 | 100,006 | 0.63 | 1.26 | 1.57 | 0.37 | 4 | 0.72 |
+| `quiet-alone` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.16 | 0.47 | 6.14 | 0.01 | 4 | 0.04 |
+| `quiet-beside-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 201 | 56.06 | 134.14 | 157.69 | 1.00 | 9 | 1.72 |
+| `quiet-beside-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, flat out | 440 | 382,181 | - | - | - | 1.00 | 9 | 1.72 |
+| `quiet-beside-paced-fanout` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 2.45 | 8.70 | 18.43 | 0.80 | 9 | 1.43 |
+| `quiet-beside-paced-fanout` | busy | 1 topic, 1 publisher, 1,000 subscribers | QoS 0, 300/s | 300 | 300,042 | 1.60 | 8.26 | 13.38 | 0.80 | 9 | 1.43 |
+| `quiet-beside-topics` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.79 | 1.34 | 1.66 | 1.00 | 4 | 0.77 |
+| `quiet-beside-topics` | busy | 8 topics, 1 publisher each, 1 subscriber each | QoS 0, flat out | 391,328 | 391,020 | - | - | - | 1.00 | 4 | 0.77 |
+| `idle-10000` | quiet | 1 topic, 1 publisher, 1 subscriber | QoS 0, 200/s | 200 | 200 | 0.16 | 5.98 | 13.25 | 0.01 | 53 | 0.07 |
 | `idle-10000` | idle | 1 topic, no publisher, 10,000 subscribers | idle | 0 | 0 | - | - | - | 0.01 | 53 | 0.07 |
 
 ## Run it yourself
