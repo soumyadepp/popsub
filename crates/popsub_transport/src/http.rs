@@ -274,7 +274,7 @@ impl HttpPublish {
         {
             Ok(published) => Ok((published.message_id, published.seq)),
             Err(e) => {
-                error!(client_id = CLIENT_ID, topic = accepted.topic, %e, "an HTTP publish couldn't be stored");
+                error!(client_id = %CLIENT_ID, topic = accepted.topic, %e, "an HTTP publish couldn't be stored");
                 Err(refusal(
                     ErrorCode::StorageUnavailable,
                     "the message couldn't be stored; try again",
@@ -315,7 +315,7 @@ impl HttpPublish {
                     Ok(identity) => Ok(Caller::Token(identity)),
                     Err(issued) => {
                         warn!(
-                            client_id = CLIENT_ID,
+                            client_id = %CLIENT_ID,
                             error = local.kind(),
                             issued_error = issued.kind(),
                             "HTTP authentication failed"
@@ -330,14 +330,14 @@ impl HttpPublish {
                 Ok(Caller::Account(claims.sub))
             }
             Ok(Some(user)) if user.enabled => {
-                warn!(client_id = CLIENT_ID, username = %pii(&claims.sub), "HTTP token issued before a password change");
+                warn!(client_id = %CLIENT_ID, username = %pii(&claims.sub), "HTTP token issued before a password change");
                 Err(refusal(
                     ErrorCode::AuthFailed,
                     "this token was cancelled by a password change; log in again",
                 ))
             }
             Ok(_) => {
-                warn!(client_id = CLIENT_ID, username = %pii(&claims.sub), "HTTP token for a disabled or deleted account");
+                warn!(client_id = %CLIENT_ID, username = %pii(&claims.sub), "HTTP token for a disabled or deleted account");
                 Err(refusal(
                     ErrorCode::AuthFailed,
                     "this account is disabled or no longer exists",
@@ -345,7 +345,7 @@ impl HttpPublish {
             }
             Err(e) => {
                 warn!(
-                    client_id = CLIENT_ID,
+                    client_id = %CLIENT_ID,
                     error = e.kind(),
                     "looking up an HTTP token's account failed"
                 );
