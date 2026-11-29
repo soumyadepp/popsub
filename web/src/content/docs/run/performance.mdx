@@ -188,6 +188,11 @@ known limits.
 make bench
 make bench BENCH="--target centrifugo"
 make bench BENCH="--target soketi"
+make bench BENCH="--target nats"
+make bench BENCH="--target nats-jetstream"
+make bench BENCH="--target mosquitto"
 ```
 
-The rivals must be installed first. Soketi needs Node 18 first on your `PATH`.
+The first line measures PopSub; each of the others runs the same tests against one rival, which
+must be installed first. Pass `--server` with its path if it isn't on your `PATH`. Soketi needs
+Node 18 first on your `PATH`.
