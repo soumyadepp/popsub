@@ -30,7 +30,7 @@ Against the other brokers, on the same machine in the same run:
 ## How it is measured
 
 - Each scenario starts a fresh broker process with its own data directory. For PopSub that is a release build of `popsub server`.
-- The load generator speaks each broker's own protocol over raw sockets: PopSub's JSON over WebSocket, the NATS text protocol, and MQTT 3.1.1. It doesn't use a client library.
+- The load generator speaks each broker's own protocol over raw sockets: PopSub's JSON over WebSocket, the NATS text protocol, MQTT 3.1.1, Centrifugo's JSON protocol over WebSocket, and the Pusher protocol over WebSocket for Soketi. It doesn't use a client library.
 - Traffic runs for 2 seconds of warm-up, then 8 seconds are measured. Payloads are 128 bytes unless a scenario says otherwise.
 - **Publishes a second** counts publishes sent inside the window. For confirmed publishing it counts the confirmations that arrived inside it.
 - **Deliveries a second** counts messages that arrived at subscribers inside the window, added up over all subscribers.
@@ -58,18 +58,23 @@ Against the other brokers, on the same machine in the same run:
 | Mosquitto | `max_queued_messages` | No limit | The default drops QoS 1 messages past 1,000 queued |
 | Mosquitto | `set_tcp_nodelay` | On | Without it, latency at low rates is dominated by a 40 ms delay |
 | NATS | none | | Started with its defaults |
+| Centrifugo | `client.insecure`, `allow_publish_for_client` | On | So the load generator connects without tokens and clients publish over WebSocket, as PopSub's do |
+| Centrifugo | `client.queue_max_size` | 1 GiB | The default disconnects a subscriber with more than 1 MiB waiting for it, so flat-out scenarios measured disconnections rather than delivery |
+| Centrifugo | `history_size`, `history_ttl` | 1,000,000 messages, 5 minutes, in memory | Off by default. On, Centrifugo keeps messages for subscribers to recover, the nearest it comes to PopSub's log without Redis |
+| Soketi | `SOKETI_DEFAULT_APP_ENABLE_CLIENT_MESSAGES` | On | Off by default. Pusher clients can only publish as client events, on private channels signed with the app secret |
+| Soketi | `SOKETI_DEFAULT_APP_MAX_CLIENT_EVENTS_PER_SECOND` | Out of reach | The default limits each connection's client events |
 
 Each PopSub publisher has its own account, since the publish limiter is keyed by account. Subscribers share one.
 
 ### What "the same load" means
 
-| | PopSub | NATS core | NATS JetStream | Mosquitto |
-|---|---|---|---|---|
-| QoS 0 publish | Stored in the topic log, then delivered | Delivered, never stored | Stored in a stream, then delivered | Delivered, never stored |
-| Confirmed publish | QoS 1: `published` after the append | Not offered | Publish acknowledgement from the stream | QoS 1: `PUBACK` |
-| Subscriber acknowledgement | `ack` per message | Not offered | Not used: a push consumer with no acknowledgement | `PUBACK` per message |
+| | PopSub | NATS core | NATS JetStream | Mosquitto | Centrifugo | Soketi |
+|---|---|---|---|---|---|---|
+| QoS 0 publish | Stored in the topic log, then delivered | Delivered, never stored | Stored in a stream, then delivered | Delivered, never stored | Kept in memory history, then delivered; always answered | A client event on a private channel, never stored or answered |
+| Confirmed publish | QoS 1: `published` after the append | Not offered | Publish acknowledgement from the stream | QoS 1: `PUBACK` | The `publish` reply | Not offered |
+| Subscriber acknowledgement | `ack` per message | Not offered | Not used: a push consumer with no acknowledgement | `PUBACK` per message | Not offered | Not offered |
 
-So NATS core and Mosquitto do less work for each QoS 0 message than PopSub and JetStream, which write it to disk.
+So NATS core, Mosquitto and Soketi do less work for each QoS 0 message than PopSub and JetStream, which write it to disk, and Centrifugo keeps it in memory. Pusher doesn't deliver a client event back to its sender, so each Soketi publisher also subscribes to its own channels, as Pusher requires before a client may publish. Soketi runs only the scenarios without confirmed publishing.
 
 ## Results
 
@@ -378,7 +383,7 @@ target/release/popsub-bench --list
 ```
 
 - `make bench` builds the release binaries, raises the open file limit and runs every scenario. It takes about five minutes.
-- `--target nats`, `nats-jetstream` or `mosquitto` runs the comparable scenarios against that broker, which must be installed.
+- `--target nats`, `nats-jetstream`, `mosquitto`, `centrifugo` or `soketi` runs the comparable scenarios against that server, which must be installed. Pass `--server` with its path if it isn't on `PATH`. Soketi is a Node.js program whose WebSocket library needs Node 18: run the benchmark with Node 18 first on `PATH`.
 - `--server path/to/popsub` measures another build, such as the previous release.
 - `--duration`, `--warmup` and `--payload` change the window and payload size. `--backend memory` runs PopSub on the memory backend.
 - `--markdown results.md` also writes the results as a Markdown table.

@@ -4,11 +4,13 @@
 //! it, applies a load for a fixed window and reports publishes and deliveries a second,
 //! delivery latency, and how many CPU cores the server and the load generator used.
 
+mod centrifugo;
 mod conn;
 mod load;
 mod mqtt;
 mod nats;
 mod popsub;
+mod pusher;
 mod report;
 mod scenario;
 mod server;
@@ -36,7 +38,7 @@ struct Options {
     target: Target,
 
     /// Path to the broker's executable. Defaults to `popsub` beside this program, or to
-    /// `nats-server` or `mosquitto` wherever they are installed.
+    /// `nats-server`, `mosquitto`, `centrifugo` or `soketi` wherever they are installed.
     #[arg(long)]
     server: Option<PathBuf>,
 
@@ -77,7 +79,8 @@ struct Options {
 ///
 /// Returns:
 ///     The path given. Without one: `popsub` in the directory this program runs from, or
-///     `nats-server` or `mosquitto` from `PATH` and the usual install folders.
+///     `nats-server`, `mosquitto`, `centrifugo` or `soketi` from `PATH` and the usual install
+///     folders.
 ///
 /// Raises:
 ///     String: When it doesn't exist, with how to get it.
@@ -96,6 +99,14 @@ fn server_binary(target: Target, given: Option<PathBuf>) -> Result<PathBuf, Stri
         Target::Mosquitto => (
             find_program("mosquitto").unwrap_or_else(|| PathBuf::from("mosquitto")),
             "Install it, for example with `brew install mosquitto`",
+        ),
+        Target::Centrifugo => (
+            find_program("centrifugo").unwrap_or_else(|| PathBuf::from("centrifugo")),
+            "Download it from https://github.com/centrifugal/centrifugo/releases",
+        ),
+        Target::Soketi => (
+            find_program("soketi").unwrap_or_else(|| PathBuf::from("soketi")),
+            "Install it with `npm install @soketi/soketi` on Node 18, and run with that Node first on PATH",
         ),
     };
     let path = given.unwrap_or(path);

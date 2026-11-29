@@ -17,6 +17,7 @@ use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::centrifugo;
 use crate::conn::{BENCH_PASSWORD, Socket, create_account, login, open, request, subscribe};
 use crate::load::{
     Clock, Mode, Publisher, PublisherSpec, SubscriberSpec, SubscriberStats, Totals, Window,
@@ -24,6 +25,7 @@ use crate::load::{
 use crate::mqtt::{self, MqttConn};
 use crate::nats::{self, NatsConn};
 use crate::popsub::{self, PublishTemplate, delivery_seq};
+use crate::pusher::{self, PusherConn};
 use crate::report::thousands;
 use crate::server::{Backend, ServerProcess, cpu_seconds, resident_bytes};
 
@@ -82,6 +84,10 @@ pub enum Target {
     NatsJetstream,
     /// Mosquitto, over MQTT 3.1.1, with persistence off.
     Mosquitto,
+    /// Centrifugo, over its JSON protocol, keeping history in memory.
+    Centrifugo,
+    /// Soketi, over the Pusher protocol, with client events on private channels.
+    Soketi,
 }
 
 impl Target {
@@ -95,6 +101,8 @@ impl Target {
             Target::Nats => "NATS core",
             Target::NatsJetstream => "NATS JetStream",
             Target::Mosquitto => "Mosquitto",
+            Target::Centrifugo => "Centrifugo",
+            Target::Soketi => "Soketi",
         }
     }
 
@@ -102,7 +110,7 @@ impl Target {
     ///
     /// PopSub runs everything. The others run steady loads that use nothing PopSub-specific:
     /// no server settings, no wildcard, shared or slow subscribers, and no roaming publishers.
-    /// Core NATS has no confirmed publishes, so it skips those too.
+    /// Core NATS and Soketi have no confirmed publishes, so they skip those too.
     ///
     /// Args:
     ///     scenario: The scenario to check.
@@ -121,7 +129,8 @@ impl Target {
                     && group.pattern_subscribers == 0
                     && group.slow_subscribers == 0
                     && matches!(group.publishers, Publishers::PerTopic(_))
-                    && (self != Target::Nats || group.mode.in_flight() == 0)
+                    && (!matches!(self, Target::Nats | Target::Soketi)
+                        || group.mode.in_flight() == 0)
             })
     }
 }
@@ -134,6 +143,10 @@ enum Link {
     Nats(NatsConn),
     /// An MQTT connection.
     Mqtt(MqttConn),
+    /// A Centrifugo WebSocket, boxed like PopSub's.
+    Centrifugo(Box<Socket>),
+    /// A Pusher connection to Soketi, boxed for the same reason.
+    Pusher(Box<PusherConn>),
 }
 
 /// Where a group's publishers send.
@@ -693,6 +706,8 @@ async fn run_load(scenario: &Scenario, options: &RunOptions) -> Result<ScenarioR
         Target::Nats => ServerProcess::start_nats(&options.binary, false).await?,
         Target::NatsJetstream => ServerProcess::start_nats(&options.binary, true).await?,
         Target::Mosquitto => ServerProcess::start_mosquitto(&options.binary).await?,
+        Target::Centrifugo => ServerProcess::start_centrifugo(&options.binary).await?,
+        Target::Soketi => ServerProcess::start_soketi(&options.binary).await?,
     };
 
     let totals: Vec<Arc<Totals>> = scenario
@@ -753,6 +768,10 @@ async fn run_load(scenario: &Scenario, options: &RunOptions) -> Result<ScenarioR
         Target::Mosquitto => {
             connect_mqtt(&server.address(), scenario, &plans, publisher_topics.len()).await?
         }
+        Target::Centrifugo => {
+            connect_centrifugo(&server.address(), &plans, publisher_topics.len()).await?
+        }
+        Target::Soketi => connect_soketi(&server.address(), &plans, &publisher_topics).await?,
     };
     if plans.len() >= MANY_CONNECTIONS {
         let seconds = connecting.elapsed().as_secs_f64();
@@ -792,6 +811,12 @@ async fn run_load(scenario: &Scenario, options: &RunOptions) -> Result<ScenarioR
             Link::Mqtt(conn) => {
                 tokio::spawn(mqtt::subscribe(conn, spec, clock, window, counted, stopped))
             }
+            Link::Centrifugo(socket) => tokio::spawn(centrifugo::subscribe(
+                *socket, spec, clock, window, counted, stopped,
+            )),
+            Link::Pusher(conn) => tokio::spawn(pusher::subscribe(
+                *conn, spec, clock, window, counted, stopped,
+            )),
         };
         if !plan.slow {
             subscribers.push((plan.group, task));
@@ -812,6 +837,10 @@ async fn run_load(scenario: &Scenario, options: &RunOptions) -> Result<ScenarioR
             }
             Link::Nats(conn) => tokio::spawn(nats::publish(conn, spec, clock, window, totals)),
             Link::Mqtt(conn) => tokio::spawn(mqtt::publish(conn, spec, clock, window, totals)),
+            Link::Centrifugo(socket) => {
+                tokio::spawn(centrifugo::publish(*socket, spec, clock, window, totals))
+            }
+            Link::Pusher(conn) => tokio::spawn(pusher::publish(*conn, spec, clock, window, totals)),
         };
         publishers.push((index, task));
     }
@@ -1176,6 +1205,85 @@ async fn connect_mqtt(
     let mut links = Vec::new();
     for _ in 0..publishers {
         links.push(Link::Mqtt(mqtt::connect(address).await?));
+    }
+    Ok((subscribers, links))
+}
+
+/// Opens every Centrifugo connection a scenario needs.
+///
+/// Args:
+///     address: The server's `host:port`.
+///     plans: One entry per subscriber connection.
+///     publishers: How many publisher connections to open. Centrifugo lets a client publish
+///         without subscribing.
+///
+/// Returns:
+///     The subscriber links in the order of `plans`, then the publisher links.
+///
+/// Raises:
+///     String: When a connection fails to open or subscribe.
+async fn connect_centrifugo(
+    address: &str,
+    plans: &[SubscriberPlan],
+    publishers: usize,
+) -> Result<(Vec<Link>, Vec<Link>), String> {
+    let opened: Vec<Result<Link, String>> = stream::iter(plans)
+        .map(|plan| async move {
+            let mut socket = centrifugo::connect(address).await?;
+            centrifugo::subscribe_to(&mut socket, &plan.subscription).await?;
+            Ok(Link::Centrifugo(Box::new(socket)))
+        })
+        .buffered(CONNECT_AT_ONCE)
+        .collect()
+        .await;
+    let subscribers = opened.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut links = Vec::new();
+    for _ in 0..publishers {
+        links.push(Link::Centrifugo(Box::new(
+            centrifugo::connect(address).await?,
+        )));
+    }
+    Ok((subscribers, links))
+}
+
+/// Opens every Soketi connection a scenario needs.
+///
+/// Pusher only lets a client send client events on a channel it is subscribed to, so each
+/// publisher subscribes to its own topics. Client events aren't delivered back to the
+/// connection that sent them, so this doesn't add deliveries.
+///
+/// Args:
+///     address: The server's `host:port`.
+///     plans: One entry per subscriber connection.
+///     publishers: Each publisher's group and topics.
+///
+/// Returns:
+///     The subscriber links in the order of `plans`, then the publisher links.
+///
+/// Raises:
+///     String: When a connection fails to open or subscribe.
+async fn connect_soketi(
+    address: &str,
+    plans: &[SubscriberPlan],
+    publishers: &[(usize, Vec<String>)],
+) -> Result<(Vec<Link>, Vec<Link>), String> {
+    let opened: Vec<Result<Link, String>> = stream::iter(plans)
+        .map(|plan| async move {
+            let mut conn = pusher::connect(address).await?;
+            pusher::subscribe_to(&mut conn, &plan.subscription).await?;
+            Ok(Link::Pusher(Box::new(conn)))
+        })
+        .buffered(CONNECT_AT_ONCE)
+        .collect()
+        .await;
+    let subscribers = opened.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut links = Vec::new();
+    for (_, topics) in publishers {
+        let mut conn = pusher::connect(address).await?;
+        for topic in topics {
+            pusher::subscribe_to(&mut conn, topic).await?;
+        }
+        links.push(Link::Pusher(Box::new(conn)));
     }
     Ok((subscribers, links))
 }
