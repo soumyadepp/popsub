@@ -27,6 +27,9 @@ docker run -d --name popsub --restart unless-stopped \
 
 - The **`/data` volume** keeps messages, sessions and accounts across container restarts.
 - The **`/backups` volume** is where `popsub backup` writes.
+- **Port 9090** serves the [health checks](#health-checks).
+- It runs as an **unprivileged user**, and listens on all interfaces, which is why it refuses to
+  start until you set your own JWT secret and admin password.
 - **`docker stop`** shuts it down cleanly. Clients are told the server is going away, and
   they reconnect on their own when it's back.
 
@@ -45,6 +48,10 @@ tls_key = "/etc/popsub/privkey.pem"
 ```
 
 The files are read at startup, so a renewed certificate needs a restart.
+
+Clients trust the public web roots. For a self-signed certificate in development, give the Rust
+client your own with `ClientConfig::add_root_certificates_pem`, or `--ca-cert` on the command
+line.
 
 **A reverse proxy serves TLS.** Useful when the proxy already renews certificates, or shares
 port 443 with other services. See the next section.
@@ -79,7 +86,14 @@ location / {
 connections get cut.
 
 A TCP load balancer can't add `X-Forwarded-For`. Turn on its PROXY protocol option instead,
-list it in `trusted_proxies`, and set `proxy_protocol = true`.
+list it in `trusted_proxies`, and set `proxy_protocol = true`. Every connection from a listed
+proxy must then carry the header; connections from anywhere else are served as usual.
+
+- Entries in `trusted_proxies` can be ranges, such as `10.0.0.0/8`, for a fleet of proxies.
+- Once the proxy is trusted, `server.max_connections_per_address` caps the connections one
+  client may hold.
+- Only list proxies you run. A client reaching PopSub directly could otherwise claim any
+  address.
 
 ## Health checks
 
@@ -90,18 +104,42 @@ Set `server.health_address`, such as `0.0.0.0:9091`, to serve two plain HTTP end
 | `/healthz` | The process is up | Liveness |
 | `/readyz` | It should get traffic. 503 while shutting down or when the disk is failing. | Readiness and load balancers |
 
+On Ctrl+C or `SIGTERM` (what `docker stop` and Kubernetes send), readiness turns to 503 and every
+client is told `going_away` before the process exits.
+
 ## Metrics, traces and logs
 
-PopSub exports all three with OpenTelemetry. Turn it on, and point it at a collector with the
-standard `OTEL_EXPORTER_OTLP_ENDPOINT` variable:
+PopSub exports all three with OpenTelemetry, over OTLP (HTTP and protobuf). Turn it on:
 
 ```toml
 [telemetry]
 enabled = true
+sample_ratio = 1.0
 ```
 
-Logs always go to standard output too. Passwords, tokens and payloads are never logged.
-Usernames and addresses are masked unless you set `telemetry.mask_pii = false`.
+`sample_ratio` is the share of request traces kept. Where the data goes is set with the standard
+variables: `OTEL_EXPORTER_OTLP_ENDPOINT` (default `http://localhost:4318`), `OTEL_SERVICE_NAME`
+and `OTEL_RESOURCE_ATTRIBUTES`. PopSub sends plain `http://`, so put an OpenTelemetry Collector
+in between for TLS or another backend. If nothing is listening, exports are dropped and the
+server carries on.
 
-The full list of metrics is in the
-[README](https://github.com/soumyadepp/popsub#metrics-traces-and-logs).
+To look at everything on one machine:
+
+```bash
+docker run -p 3000:3000 -p 4318:4318 grafana/otel-lgtm
+TELEMETRY_ENABLED=true ./popsub server
+```
+
+Then open `http://localhost:3000`.
+
+| | What you get |
+|---|---|
+| Metrics | Every 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds): connections, logins, error codes, messages published, delivered, redelivered and acknowledged, stalled subscriptions, messages in flight, topics, subscriptions, publish latency and storage errors. The full list is in [section 3.3 of the design doc](https://github.com/soumyadepp/popsub/blob/main/docs/DESIGN.md#33-observability). |
+| Traces | One span per request, such as `popsub publish`, marked as an error with its code when it fails |
+| Logs | The same lines as standard output, linked to the trace they happened in |
+
+Logs always go to standard output too. Passwords, tokens and payloads are never logged.
+Usernames, client addresses and session ids are masked, as `masked:3f2a9c1b`: the same value
+always masks the same way while the server runs, so you can follow one user, but the name can't
+be read back. Set `telemetry.mask_pii = false` while debugging. Topic names aren't masked, so
+keep personal data out of them.
