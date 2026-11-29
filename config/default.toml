@@ -26,6 +26,7 @@ ack_timeout_ms = 5000
 max_retries = 5
 max_inflight = 100
 dead_letter_topic = ""
+topic_idle_secs = 300
 
 [storage]
 backend = "file"

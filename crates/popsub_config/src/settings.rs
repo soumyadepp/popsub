@@ -160,11 +160,18 @@ pub struct BrokerSettings {
     /// of retries for it, after which that subscription carries on. Empty
     /// (the default) stalls the subscription instead.
     pub dead_letter_topic: String,
+    /// How long a topic with no subscribers may go without a publish before
+    /// the server lets go of it: its writer stops, and the storage backend
+    /// frees its write buffers and closes its file. The next publish or
+    /// subscribe picks it up again where it left off. 0 keeps every topic
+    /// for the life of the process.
+    pub topic_idle_secs: u64,
 }
 
 impl Default for BrokerSettings {
     /// Builds the broker defaults: 1000 connections, a 5 second ACK timeout,
-    /// 5 retries and 100 unacknowledged records per subscription.
+    /// 5 retries, 100 unacknowledged records per subscription, and idle
+    /// topics let go of after 5 minutes.
     ///
     /// Returns:
     ///     The default `[broker]` section.
@@ -175,6 +182,7 @@ impl Default for BrokerSettings {
             max_retries: 5,
             max_inflight: 100,
             dead_letter_topic: String::new(),
+            topic_idle_secs: 300,
         }
     }
 }

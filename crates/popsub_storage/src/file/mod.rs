@@ -479,6 +479,20 @@ impl MessageLog for FileStorage {
         Ok(removed)
     }
 
+    /// Frees an idle topic's write buffers and closes its active segment.
+    ///
+    /// The index and the segment list stay, so reads and bounds don't
+    /// change; the next append reopens the segment. Nothing is done when the
+    /// topic isn't open.
+    ///
+    /// Args:
+    ///     topic: The topic.
+    async fn release(&self, topic: &str) {
+        if let Ok(Some(files)) = self.inner.topic(topic, false) {
+            lock(&files).release();
+        }
+    }
+
     /// Lists the topics with a log.
     ///
     /// Returns:

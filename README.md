@@ -184,6 +184,7 @@ The settings you are most likely to change:
 | `storage.backup_path` | `pubsub_backups` | Where `popsub backup` writes backups, on the server's disk; see [Backups and upgrades](#backups-and-upgrades) |
 | `storage.durability` | `buffered` | `buffered` survives a server crash; `synced` also survives a power cut, at the cost of a disk flush for each batch of publishes a topic stores together |
 | `broker.dead_letter_topic` | none | Copy messages that run out of retries here and keep the subscription going, instead of pausing it |
+| `broker.topic_idle_secs` | 300 | Free a topic's memory after this long without publishes or subscribers. It picks up where it left off on next use |
 | `storage.retention.*` | 1000 messages, 1 hour, 64 MiB | History kept per topic |
 | `[[storage.topic_retention]]` | none | Different limits for topics matching a pattern, such as `audit/#` for 30 days; first match wins |
 | `server.max_payload_bytes` | 1 MiB | Largest publish payload. A binary body travels as base64, so it counts as about a third more |

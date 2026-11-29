@@ -7,6 +7,7 @@ Each release lists what changed for people running the server and people using a
 ### Server
 
 - Topics no longer wait for each other to deliver. Each topic's subscriptions have their own lock under the broker lock, so writers for different topics fan out at the same time, and acknowledgements on one topic don't wait for another topic's delivery. Connects, disconnects and subscription changes still pause every topic briefly.
+- Topics nobody uses no longer hold memory for the life of the process. After `broker.topic_idle_secs` (5 minutes by default) without work, a topic's write buffers and file are freed, and with no subscribers its writer stops and the broker forgets it. It picks up where it left off on the next publish or subscribe. Set `0` to keep every topic, as before.
 
 ## [0.4.0] - 2026-11-29
 

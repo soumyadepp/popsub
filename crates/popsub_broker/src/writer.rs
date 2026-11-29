@@ -24,11 +24,18 @@
 //!
 //! The cost is that a long catch-up delays publishes to the same topic
 //! until it finishes. Other topics are unaffected.
+//!
+//! A writer that has had nothing to do for `broker.topic_idle_secs` tells
+//! the storage backend the topic is idle (`MessageLog::release`), and stops
+//! if it can do so safely (`TopicWriter::retire`): its queue is empty, the
+//! writer map holds the only sender to it, and the topic has no
+//! subscribers. Nobody can then hand it a command, and the next one starts
+//! a new writer, which reads the log's state afresh.
 
 use crate::health::StorageHealth;
 use popsub_utils::metrics::{attr, metrics};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, Weak};
 
 use popsub_storage::{NewRecord, Result as StorageResult, Storage};
 use tokio::sync::{mpsc, oneshot};
@@ -40,7 +47,7 @@ use popsub_protocol::{RequestId, ServerFrame, ServerMessage, StartFrom, Subscrib
 use crate::engine::{DeliverOutcome, DeliverProgress};
 use crate::frame::delivery_ws;
 use crate::replay;
-use crate::shared::{BrokerCell, LogSettings};
+use crate::shared::{BrokerCell, LogSettings, Writers};
 use crate::sink::PublishReply;
 use crate::topic::CursorUpdate;
 
@@ -148,6 +155,12 @@ pub(crate) struct TopicWriter {
     /// once a client's outgoing queue drains. Weak, so the writer still
     /// stops when every `SharedBroker` is dropped.
     queue: mpsc::WeakUnboundedSender<Command>,
+    /// The map of running writers, so an idle writer can take itself out of
+    /// it. Weak for the same reason as `queue`.
+    writers: Weak<std::sync::Mutex<Writers>>,
+    /// How long the writer waits for work before treating the topic as
+    /// idle, or `None` to wait forever.
+    idle: Option<std::time::Duration>,
 }
 
 impl TopicWriter {
@@ -158,6 +171,8 @@ impl TopicWriter {
     /// Args:
     ///     topic: The topic to serve.
     ///     broker: The broker to deliver through.
+    ///     writers: The map of running writers, which this one leaves when
+    ///         it retires.
     ///     storage: Where the topic's log lives.
     ///     log: Durability and retention settings.
     ///     health: Where append outcomes are recorded.
@@ -169,12 +184,14 @@ impl TopicWriter {
     pub(crate) fn spawn(
         topic: &str,
         broker: BrokerCell,
+        writers: Weak<std::sync::Mutex<Writers>>,
         storage: Arc<dyn Storage>,
         log: LogSettings,
         health: Arc<StorageHealth>,
         runtime: Option<&tokio::runtime::Handle>,
     ) -> mpsc::UnboundedSender<Command> {
         let (tx, rx) = mpsc::unbounded_channel();
+        let idle = broker.read(crate::engine::Broker::topic_idle);
         let writer = TopicWriter {
             topic: topic.to_string(),
             broker,
@@ -184,6 +201,8 @@ impl TopicWriter {
             last_seq: None,
             frame_bytes: 0,
             queue: tx.downgrade(),
+            writers,
+            idle,
         };
         match runtime {
             Some(runtime) => runtime.spawn(writer.run(rx)),
@@ -201,11 +220,34 @@ impl TopicWriter {
     /// A caller that stopped waiting for its result is ignored, and a failed
     /// catch-up is logged; the next ACK or subscribe tries again.
     ///
+    /// When nothing arrives for `idle`, the storage backend is told the topic
+    /// is idle, and the writer stops if `retire` allows it.
+    ///
     /// Args:
     ///     rx: The receiving side of the writer's queue.
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Command>) {
         let mut queued = Vec::with_capacity(PUBLISH_BATCH);
-        while rx.recv_many(&mut queued, PUBLISH_BATCH).await > 0 {
+        loop {
+            let received = match self.idle {
+                Some(idle) => {
+                    match tokio::time::timeout(idle, rx.recv_many(&mut queued, PUBLISH_BATCH)).await
+                    {
+                        Ok(received) => received,
+                        Err(_) => {
+                            self.storage.release(&self.topic).await;
+                            if self.retire(&rx) {
+                                debug!(topic = %self.topic, "topic writer retired after going idle");
+                                break;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                None => rx.recv_many(&mut queued, PUBLISH_BATCH).await,
+            };
+            if received == 0 {
+                break;
+            }
             let mut commands = queued.drain(..).peekable();
             while let Some(command) = commands.next() {
                 match command {
@@ -248,6 +290,49 @@ impl TopicWriter {
             }
         }
         debug!(topic = %self.topic, "topic writer stopped");
+    }
+
+    /// Takes this writer out of service if nothing can reach it any more.
+    ///
+    /// Under the writer map's lock, so no one can take a new sender from it
+    /// meanwhile, the writer checks that its queue is empty and that the
+    /// map's entry is the only sender to it: no connection has one cached
+    /// and no command is on its way. It then forgets the topic in the broker,
+    /// which only happens when the topic has no subscription or shared
+    /// group, and removes itself from the map. With no sender left, nothing
+    /// can be queued to it, and the next command for the topic starts a new
+    /// writer. Locks are taken writer map first, then the broker.
+    ///
+    /// Args:
+    ///     rx: The writer's queue, to check it is empty.
+    ///
+    /// Returns:
+    ///     True when the writer may stop, false to keep running.
+    fn retire(&self, rx: &mpsc::UnboundedReceiver<Command>) -> bool {
+        let Some(writers) = self.writers.upgrade() else {
+            return false;
+        };
+        let Some(me) = self.queue.upgrade() else {
+            return rx.is_empty();
+        };
+        let mut writers = writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let listed = writers
+            .get(&self.topic)
+            .is_some_and(|writer| writer.same_channel(&me));
+        let others = me.strong_count() - 1 - usize::from(listed);
+        if others > 0 || !rx.is_empty() {
+            return false;
+        }
+        if !self
+            .broker
+            .with(|broker| broker.forget_topic_if_unused(&self.topic))
+        {
+            return false;
+        }
+        if listed {
+            writers.remove(&self.topic);
+        }
+        true
     }
 
     /// Returns the log's `last_seq`, reading it from storage if not known.
