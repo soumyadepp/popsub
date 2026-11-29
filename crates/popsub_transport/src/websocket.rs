@@ -24,6 +24,7 @@
 //! `&self` and its user store does its own locking.
 
 mod admin;
+pub(crate) mod publish;
 mod topic_limit;
 
 use popsub_utils::pii::pii;
@@ -42,7 +43,7 @@ use popsub_broker::{PublishSink, SharedBroker, close_message, session_key};
 use popsub_config::{LimitSettings, ServerSettings};
 use popsub_connection::{Client, Outbox, OutboxReceiver, Outgoing, QueueLimits};
 use popsub_ratelimit::{LoginRateLimiter, LoginStatus, RateLimiter, SlidingWindow, TokenBucket};
-use popsub_storage::{MAX_TOPIC_BYTES, NewRecord, PayloadEncoding};
+use popsub_storage::MAX_TOPIC_BYTES;
 use popsub_utils::error::{PopSubError, Result};
 use popsub_utils::metrics::{attr, metrics};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -57,6 +58,7 @@ use tungstenite::protocol::WebSocketConfig;
 
 use crate::proxy::{TrustedProxies, read_proxy_header};
 use crate::tls::ServerTls;
+use publish::{AcceptedPublish, PublishMemory, PublishRequest};
 
 use popsub_protocol::{
     ClientFrame, ClientMessage, CloseCode, Encoding, ErrorCode, Limits, PROTOCOL_VERSION,
@@ -65,9 +67,6 @@ use popsub_protocol::{
 
 /// The longest `session_id` a client may choose, in characters.
 const MAX_SESSION_ID_CHARS: usize = 128;
-
-/// The longest `message_id` a publisher may choose, in characters.
-const MAX_MESSAGE_ID_CHARS: usize = 128;
 
 /// The read buffer each connection's WebSocket allocates up front.
 ///
@@ -171,20 +170,6 @@ pub fn parse_frame(text: &str) -> serde_json::Result<ClientFrame> {
         });
     }
     serde_json::from_str::<ClientFrame>(text)
-}
-
-/// The fields of a `publish` request.
-struct PublishRequest {
-    /// The topic to publish to.
-    topic: String,
-    /// The message body.
-    payload: String,
-    /// How the payload encodes the message's bytes, if it isn't the text itself.
-    encoding: Option<Encoding>,
-    /// The publisher's idempotency key.
-    message_id: Option<String>,
-    /// The delivery level, 0 or 1. Defaults to 0.
-    qos: Option<u8>,
 }
 
 /// How long before a connection's token expires the client is sent `auth_expiring`.
@@ -903,6 +888,7 @@ impl Server {
             sink,
             outbox,
             auth: Mutex::new(AuthState::default()),
+            publish_memory: Mutex::new(PublishMemory::default()),
         };
         let mut ticker =
             tokio::time::interval_at(Instant::now() + heartbeat.interval, heartbeat.interval);
@@ -1150,12 +1136,6 @@ struct AuthState {
     warned: bool,
     /// The account this connection authenticated as, once it has.
     username: Option<String>,
-    /// The last topic this connection was allowed to publish to, and the
-    /// user store's revision at the time.
-    publish_grant: Option<(u64, String)>,
-    /// The last topic this connection found to exist, or created, under the
-    /// topic limit. Topics are never deleted, so it never goes stale.
-    claimed_topic: Option<String>,
 }
 
 /// The current time in milliseconds since the Unix epoch.
@@ -1310,6 +1290,9 @@ struct Session {
     sink: Arc<PublishSink>,
     /// The session id and token expiry from `auth`.
     auth: Mutex<AuthState>,
+    /// The last topic this connection may publish to and the last it found
+    /// to exist, so repeated publishes skip those checks.
+    publish_memory: Mutex<PublishMemory>,
 }
 
 impl Session {
@@ -1581,44 +1564,6 @@ impl Session {
                 retry_after,
             },
         )
-    }
-
-    /// Decides whether this connection's user may publish to a topic.
-    ///
-    /// The account is read from the user store the first time, and again
-    /// whenever the topic differs from the last one allowed or any account
-    /// has changed since (`AuthService::users_revision`). So a connection
-    /// publishing to one topic doesn't read its account for every message,
-    /// and a revoked grant or a disabled account still refuses the next
-    /// publish. Refusals are never remembered. With a user store that has no
-    /// revision the account is read every time.
-    ///
-    /// The revision is read before the account, so an answer worked out
-    /// while an account was changing is kept under the old revision and
-    /// checked again next time.
-    ///
-    /// Args:
-    ///     username: The account this connection authenticated as.
-    ///     topic: The topic to publish to.
-    ///
-    /// Returns:
-    ///     True when the publish is allowed.
-    async fn may_publish(&self, username: &str, topic: &str) -> bool {
-        let revision = self.server.auth.users_revision();
-        if let Some(revision) = revision
-            && self
-                .auth_state()
-                .publish_grant
-                .as_ref()
-                .is_some_and(|(at, allowed)| *at == revision && allowed == topic)
-        {
-            return true;
-        }
-        let allowed = self.server.auth.can_publish(username, topic).await;
-        if allowed && let Some(revision) = revision {
-            self.auth_state().publish_grant = Some((revision, topic.to_string()));
-        }
-        allowed
     }
 
     /// Returns the authenticated user, or tells the client to authenticate first.
@@ -2456,12 +2401,11 @@ impl Session {
 
     /// Publishes a payload to a topic if the user may write to it and is within its rate limit.
     ///
-    /// The topic name, payload size and `message_id` are checked first
-    /// (`invalid_topic`, `payload_too_large`, `bad_request`), then the topic
-    /// permission, then the rate limit, so neither a malformed nor a denied
-    /// publish uses up the user's allowance. A denied publish gets
-    /// `not_authorized` and a limited one `rate_limited` with `retry_after`;
-    /// both keep the connection open. The broker sets the publish time and
+    /// The checks are `Server::check_publish`'s, with this connection's
+    /// `PublishMemory`, so repeated publishes to one topic skip the account
+    /// read and the topic counts. A refused publish gets an `error` with the
+    /// refusal's code (and `retry_after` for the rate limit), and the
+    /// connection stays open. The broker sets the publish time and
     /// queues the record for its topic's writer, which stores and delivers
     /// it; a record with no `message_id` is given a random one by storage.
     /// A repeated `message_id` from the same user is stored and delivered
@@ -2489,101 +2433,29 @@ impl Session {
     ///     PopSubError::Serialization: When a reply can't be serialised.
     ///     PopSubError::Client: When the outgoing channel is closed.
     async fn publish(&self, id: Option<&RequestId>, request: PublishRequest) -> Result<Flow> {
-        let PublishRequest {
-            topic,
-            payload,
-            encoding,
-            message_id,
-            qos,
-        } = request;
-        let topic = topic.as_str();
         let username = match self.require_user(id, "publish")? {
             Ok(username) => username,
             Err(flow) => return Ok(flow),
         };
-        if !valid_topic(topic) {
-            self.fail(id, ErrorCode::InvalidTopic, invalid_topic_message(), None)?;
-            return Ok(Flow::Continue);
+        let checked = self
+            .server
+            .check_publish(
+                &self.client_id,
+                &username,
+                request,
+                Some(&self.publish_memory),
+            )
+            .await;
+        match checked {
+            Ok(AcceptedPublish { topic, record }) => {
+                self.server
+                    .broker
+                    .publish_from(&self.sink, &topic, record, id.cloned());
+            }
+            Err(refusal) => {
+                self.fail(id, refusal.code, refusal.message, refusal.retry_after)?;
+            }
         }
-        if payload.len() > self.server.max_payload_bytes {
-            self.fail(
-                id,
-                ErrorCode::PayloadTooLarge,
-                format!(
-                    "the payload is {} bytes, the limit is {}",
-                    payload.len(),
-                    self.server.max_payload_bytes
-                ),
-                None,
-            )?;
-            return Ok(Flow::Continue);
-        }
-        if qos.is_some_and(|qos| qos > 1) {
-            self.fail(id, ErrorCode::BadRequest, "qos must be 0 or 1", None)?;
-            return Ok(Flow::Continue);
-        }
-        if encoding.is_some_and(|encoding| !encoding.accepts(&payload)) {
-            self.fail(
-                id,
-                ErrorCode::BadRequest,
-                "the payload isn't valid base64",
-                None,
-            )?;
-            return Ok(Flow::Continue);
-        }
-        if message_id
-            .as_deref()
-            .is_some_and(|m| m.is_empty() || m.chars().count() > MAX_MESSAGE_ID_CHARS)
-        {
-            self.fail(
-                id,
-                ErrorCode::BadRequest,
-                format!("message_id must be 1 to {MAX_MESSAGE_ID_CHARS} characters"),
-                None,
-            )?;
-            return Ok(Flow::Continue);
-        }
-        if !self.may_publish(&username, topic).await {
-            warn!(client_id = %self.client_id, username = %pii(&username), topic, "publish denied");
-            self.fail(
-                id,
-                ErrorCode::NotAuthorized,
-                format!("not authorized to publish to '{topic}'"),
-                None,
-            )?;
-            return Ok(Flow::Continue);
-        }
-        if let Err((code, message)) = self.may_create(&username, topic).await {
-            warn!(client_id = %self.client_id, username = %pii(&username), topic, code = code.as_str(), "publish refused by the topic limit");
-            self.fail(id, code, message, None)?;
-            return Ok(Flow::Continue);
-        }
-        let limiter = &self.server.limiters.message_limiter;
-        if !limiter.try_acquire(&username) {
-            let retry_after = limiter.retry_after(&username).unwrap_or(1);
-            warn!(client_id = %self.client_id, username = %pii(&username), retry_after, "message rate limited");
-            self.fail(
-                id,
-                ErrorCode::RateLimited,
-                "too many messages",
-                Some(retry_after),
-            )?;
-            return Ok(Flow::Continue);
-        }
-        let qos = qos.unwrap_or(0);
-        let record = NewRecord {
-            message_id: message_id.unwrap_or_default(),
-            publisher: username.clone(),
-            payload,
-            encoding: encoding.map(|encoding| match encoding {
-                Encoding::Base64 => PayloadEncoding::Base64,
-            }),
-            qos,
-            published_at_ms: 0,
-        };
-        self.server
-            .broker
-            .publish_from(&self.sink, topic, record, id.cloned());
         Ok(Flow::Continue)
     }
 
