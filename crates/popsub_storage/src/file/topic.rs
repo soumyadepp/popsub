@@ -245,6 +245,15 @@ impl TopicFiles {
         })
     }
 
+    /// Frees the write buffers and closes the active segment, for a topic
+    /// that has gone quiet. The next append reopens the segment
+    /// (`ensure_segment`); reads open segments themselves.
+    pub(crate) fn release(&mut self) {
+        self.active = None;
+        self.frames = Vec::new();
+        self.scratch = Vec::new();
+    }
+
     /// Reports which sequence numbers are retained.
     ///
     /// Returns:

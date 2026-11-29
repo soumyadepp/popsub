@@ -729,6 +729,86 @@ async fn a_retried_publish_is_stored_and_delivered_once() {
     assert_eq!(seqs(&frames(&mut rx)), vec![1]);
 }
 
+/// Builds a shared broker on a fresh `MemoryStorage` that lets topics go
+/// after one idle second.
+///
+/// Returns:
+///     The shared broker.
+fn shared_with_idle_topics() -> SharedBroker {
+    shared_on(
+        BrokerSettings {
+            topic_idle_secs: 1,
+            ..Settings::default().broker
+        },
+        Arc::new(MemoryStorage::new()),
+        Retention::default(),
+    )
+}
+
+/// Checks that an idle topic with no subscribers loses its writer and its
+/// broker entry, and picks up where it left off on the next publish.
+#[tokio::test(start_paused = true)]
+async fn an_idle_topic_is_let_go_and_picks_up_where_it_left_off() {
+    let broker = shared_with_idle_topics();
+    let first = broker
+        .publish("t", new_record("m1", 1))
+        .await
+        .expect("publish");
+    assert!(broker.has_writer("t"));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!broker.has_writer("t"));
+    assert!(broker.with(|b| !b.topics.contains_key("t")));
+    let second = broker
+        .publish("t", new_record("m2", 1))
+        .await
+        .expect("publish");
+    let retry = broker
+        .publish("t", new_record("m1", 1))
+        .await
+        .expect("publish");
+    assert_eq!((first.seq, second.seq), (1, 2));
+    assert!(retry.duplicate);
+    assert_eq!(retry.seq, 1);
+}
+
+/// Checks that an idle topic with a subscriber keeps its writer and still
+/// delivers.
+#[tokio::test(start_paused = true)]
+async fn an_idle_topic_with_a_subscriber_is_kept() {
+    let broker = shared_with_idle_topics();
+    let (id, mut rx) = broker.with(connect);
+    broker
+        .subscribe("t", &id, StartFrom::New, None)
+        .await
+        .expect("subscribe");
+    broker
+        .publish("t", new_record("m1", 0))
+        .await
+        .expect("publish");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(broker.has_writer("t"));
+    broker
+        .publish("t", new_record("m2", 0))
+        .await
+        .expect("publish");
+    assert_eq!(seqs(&frames(&mut rx)), vec![1, 2]);
+}
+
+/// Checks that a writer a connection still holds a sender for isn't let go,
+/// and is once the connection's sink is dropped.
+#[tokio::test(start_paused = true)]
+async fn a_writer_a_connection_holds_is_kept_until_it_lets_go() {
+    let broker = shared_with_idle_topics();
+    let (outbox, _rx) = Outbox::channel(QueueLimits::default());
+    let sink = broker.publish_sink(outbox);
+    broker.publish_from(&sink, "t", new_record("m1", 0), None);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(broker.has_writer("t"));
+    drop(sink);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!broker.has_writer("t"));
+}
+
 /// Checks that a missing message id is replaced with a different UUID each
 /// time and returned to the publisher.
 #[tokio::test]

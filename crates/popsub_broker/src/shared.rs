@@ -180,7 +180,7 @@ impl BrokerCell {
 const FAIR_AFTER: Duration = Duration::from_micros(20);
 
 /// The queues of the topic writers started so far, by topic.
-type Writers = HashMap<String, mpsc::UnboundedSender<Command>>;
+pub(crate) type Writers = HashMap<String, mpsc::UnboundedSender<Command>>;
 
 /// A cloneable handle to the broker, the storage and the topic writers.
 ///
@@ -723,10 +723,43 @@ impl SharedBroker {
     ///     The sending side of the writer's queue.
     pub(crate) fn writer_for(&self, topic: &str, replace: bool) -> mpsc::UnboundedSender<Command> {
         if replace {
-            warn!(topic, "topic writer had stopped, starting a new one");
-            self.writers().remove(topic);
+            self.forget_stopped_writer(topic);
         }
         self.writer(topic)
+    }
+
+    /// Removes a topic's writer from the map if its queue is closed, so the
+    /// next command starts a new one.
+    ///
+    /// A writer that retired after going idle has already removed itself,
+    /// and another may have started since; only an entry whose writer is
+    /// gone (it panicked) is removed, never a live one.
+    ///
+    /// Args:
+    ///     topic: The topic.
+    fn forget_stopped_writer(&self, topic: &str) {
+        let mut writers = self.writers();
+        if writers
+            .get(topic)
+            .is_some_and(mpsc::UnboundedSender::is_closed)
+        {
+            warn!(topic, "topic writer had stopped, starting a new one");
+            writers.remove(topic);
+        }
+    }
+
+    /// Whether a topic has a writer running, for tests of idle release.
+    ///
+    /// Args:
+    ///     topic: The topic.
+    ///
+    /// Returns:
+    ///     True when the writer map has a live entry for it.
+    #[cfg(test)]
+    pub(crate) fn has_writer(&self, topic: &str) -> bool {
+        self.writers()
+            .get(topic)
+            .is_some_and(|writer| !writer.is_closed())
     }
 
     /// Publishes a record to a topic and delivers it to current subscribers.
@@ -1067,7 +1100,7 @@ impl SharedBroker {
     ///     command: The command.
     fn send(&self, topic: &str, command: Command) {
         if let Err(mpsc::error::SendError(command)) = self.writer(topic).send(command) {
-            self.writers().remove(topic);
+            self.forget_stopped_writer(topic);
             let _ = self.writer(topic).send(command);
         }
     }
@@ -1102,8 +1135,7 @@ impl SharedBroker {
                     )))
                 });
             }
-            warn!(topic, "topic writer had stopped, starting a new one");
-            self.writers().remove(topic);
+            self.forget_stopped_writer(topic);
         }
         Err(StorageError::Unavailable(format!(
             "no writer for topic '{topic}'"
@@ -1124,6 +1156,7 @@ impl SharedBroker {
                 TopicWriter::spawn(
                     topic,
                     self.broker.clone(),
+                    Arc::downgrade(&self.writers),
                     self.storage.clone(),
                     LogSettings {
                         retention: self.retention_for(topic),

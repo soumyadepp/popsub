@@ -56,7 +56,8 @@ pub type TopicCell = parking_lot::Mutex<Topic>;
 #[derive(Debug)]
 pub struct Broker {
     /// Topics by name, each behind its own lock. A topic is created on its
-    /// first subscriber and never removed.
+    /// first subscriber, and removed when its writer retires after going
+    /// idle with no subscribers left (`forget_topic_if_unused`).
     pub topics: FastMap<String, TopicCell>,
     /// Connected clients by id, used to reach each subscriber's channel.
     pub clients: FastMap<SubscriberId, Client>,
@@ -274,6 +275,35 @@ impl Broker {
     ///     The topic, or an empty string when dead-lettering is off.
     pub fn dead_letter_topic(&self) -> &str {
         &self.settings.dead_letter_topic
+    }
+
+    /// How long a topic with no subscribers may go without a publish before
+    /// its writer stops, as configured.
+    ///
+    /// Returns:
+    ///     The time, or `None` when idle topics are kept (a setting of 0).
+    pub fn topic_idle(&self) -> Option<Duration> {
+        Some(Duration::from_secs(self.settings.topic_idle_secs)).filter(|idle| !idle.is_zero())
+    }
+
+    /// Forgets a topic nobody is subscribed to, so an idle topic costs no
+    /// memory in the broker. A later subscribe creates it again.
+    ///
+    /// Args:
+    ///     topic: The topic.
+    ///
+    /// Returns:
+    ///     True when the topic is gone (or was never here), false when it
+    ///     still has a subscription or a shared group and was kept.
+    pub fn forget_topic_if_unused(&mut self, topic: &str) -> bool {
+        let unused = self.topics.get_mut(topic).is_none_or(|cell| {
+            let topic = cell.get_mut();
+            topic.subscribers.is_empty() && topic.groups.is_empty()
+        });
+        if unused {
+            self.topics.remove(topic);
+        }
+        unused
     }
 
     /// The connection limit, as configured. The transport enforces it.

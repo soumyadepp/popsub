@@ -45,6 +45,7 @@ Implement `MessageLog`, `SubscriptionStore` and `Storage`, write a `Fixture` tha
 ## Gotchas
 
 - `FileStorage` scans every segment on open and keeps each retained record's location in memory. Startup time and memory grow with retained data.
+- `MessageLog::release` is a hint that a topic went idle. It must not change anything a caller can observe; the file backend frees its write buffers and closes the active segment, which the next append reopens.
 - `MessageLog::append_batch` is the group commit: one write, and with `synced` one flush, for the whole batch. `append` is a batch of one. A backend that doesn't override it appends one record at a time.
 - A record appended with an empty `message_id` gets a random one (`Record::from_new`) and isn't in the retry index, so it can never be a duplicate.
 - `Record::write_json` and `push_json_str` write a record's JSON by hand because `serde_json` was the largest cost per message. `a_record_writes_the_same_json_as_serde` holds them equal to the derived `Serialize`; add a field to both.

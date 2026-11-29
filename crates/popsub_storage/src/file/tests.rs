@@ -192,6 +192,32 @@ fn records_span_segments_and_survive_reopening() {
     });
 }
 
+/// Checks that releasing an idle topic changes nothing a caller can see:
+/// reads, bounds and retry detection stay, and appends carry on.
+#[test]
+fn a_released_topic_reads_and_appends_as_before() {
+    block_on(async {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = open(dir.path()).await;
+        append_range(&storage, 1, 5).await;
+        let before = storage.bounds("t").await.expect("bounds");
+        storage.release("t").await;
+        storage.release("never-used").await;
+        assert_eq!(storage.bounds("t").await.expect("bounds"), before);
+        assert_eq!(seqs(&storage).await, (1..=5).collect::<Vec<_>>());
+        let retry = storage
+            .append("t", record("m3"), Durability::Synced)
+            .await
+            .expect("append");
+        assert_eq!(retry.seq, 3);
+        append_range(&storage, 6, 8).await;
+        assert_eq!(seqs(&storage).await, (1..=8).collect::<Vec<_>>());
+        drop(storage);
+        let storage = open(dir.path()).await;
+        assert_eq!(seqs(&storage).await, (1..=8).collect::<Vec<_>>());
+    });
+}
+
 /// Checks that a half-written frame at the end of the newest segment is cut
 /// off on open, and appends carry on from the last whole record.
 #[test]

@@ -258,6 +258,20 @@ pub trait MessageLog: Send + Sync {
     async fn creators(&self) -> Result<Vec<(String, String)>> {
         Ok(Vec::new())
     }
+
+    /// Tells the backend a topic has gone quiet, so it can free what it
+    /// holds for writing to it.
+    ///
+    /// Only a hint: the topic's records, bounds and creator stay exactly as
+    /// they were, and the next call for the topic works as before, reopening
+    /// whatever was let go. The broker calls this when a topic has had no
+    /// publishes for `broker.topic_idle_secs`. The default does nothing.
+    ///
+    /// Args:
+    ///     topic: The topic.
+    async fn release(&self, topic: &str) {
+        let _ = topic;
+    }
 }
 
 /// Durable sessions, their subscriptions, and each subscription's cursor.
