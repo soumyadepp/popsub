@@ -3302,3 +3302,69 @@ async fn a_backend_token_that_lives_too_long_is_refused() {
         CloseCode::AuthFailed.code()
     );
 }
+
+/// Checks that `Server::check_publish` with no connection memory accepts an
+/// allowed publish as the record to store, and refuses the next one once the
+/// grant is revoked.
+#[tokio::test]
+async fn a_publish_check_without_memory_reads_the_account_each_time() {
+    use crate::websocket::publish::PublishRequest;
+    use popsub_auth::{AuthConfig, AuthService, Role, TopicPermission};
+
+    let auth = Arc::new(AuthService::new(AuthConfig::new("test-secret")).await);
+    auth.add_user(
+        "ines",
+        "ines-password",
+        Role::User {
+            allowed_topics: vec![TopicPermission::write_only("news/#")],
+        },
+    )
+    .await
+    .expect("the user is added");
+    let broker = SharedBroker::new(
+        Broker::new(Settings::default().broker),
+        Arc::new(MemoryStorage::new()),
+        LogSettings {
+            durability: Durability::None,
+            retention: Settings::default().storage.retention.to_retention(),
+            session_expiry: Duration::from_secs(60),
+        },
+    )
+    .expect("the backend accepts the requested durability");
+    let server = Server::new(broker, auth.clone());
+    let request = || PublishRequest {
+        topic: "news/today".to_string(),
+        payload: "aGk=".to_string(),
+        encoding: Some(Encoding::Base64),
+        message_id: Some("m-1".to_string()),
+        qos: Some(1),
+    };
+
+    let accepted = server
+        .check_publish("test", "ines", request(), None)
+        .await
+        .expect("an allowed publish is accepted");
+    assert_eq!(accepted.topic, "news/today");
+    assert_eq!(accepted.record.publisher, "ines");
+    assert_eq!(accepted.record.message_id, "m-1");
+    assert_eq!(accepted.record.qos, 1);
+    assert_eq!(
+        accepted.record.encoding,
+        Some(popsub_storage::PayloadEncoding::Base64)
+    );
+
+    auth.update_user_role(
+        "ines",
+        Role::User {
+            allowed_topics: vec![],
+        },
+    )
+    .await
+    .expect("the role is changed");
+    let refused = server
+        .check_publish("test", "ines", request(), None)
+        .await
+        .err()
+        .expect("a revoked publish is refused");
+    assert_eq!(refused.code, ErrorCode::NotAuthorized);
+}
