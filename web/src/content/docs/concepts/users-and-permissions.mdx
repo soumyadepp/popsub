@@ -83,6 +83,16 @@ Changes apply to open connections right away:
 Every client library has the same requests on `client.admin()`, if you'd rather manage accounts
 from code.
 
+### Looking at topics
+
+Admins can list topics and empty them:
+
+```bash
+popsub topics list            # name, first and last seq, messages kept, live subscribers
+popsub topics show orders
+popsub topics purge orders    # removes its messages; numbering carries on
+```
+
 ## Letting people sign up
 
 By default nobody can create their own account. Set `server.allow_registration = true` to accept

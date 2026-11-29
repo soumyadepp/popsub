@@ -44,6 +44,7 @@ Set both of these:
 | Setting | Default | What it does |
 |---|---|---|
 | `server.host`, `server.port` | `127.0.0.1`, `8080` | Where to listen |
+| `storage.backend` | `file` | `file` keeps everything on disk. `memory` loses it all on restart. |
 | `storage.path` | `pubsub_data` | Where messages, sessions and accounts are kept |
 | `storage.backup_path` | `pubsub_backups` | Where backups go. See [Backups and upgrades](/run/backups-and-upgrades/). |
 | `storage.durability` | `buffered` | `buffered` survives a crash. `synced` also survives a power cut, but is slower. |
@@ -55,6 +56,10 @@ Set both of these:
 | `broker.topic_idle_secs` | 300 | Seconds before an unused topic's memory is freed |
 | `server.tls_cert`, `server.tls_key` | none | Serve `wss://`. See [Deploy](/run/deployment/#tls). |
 | `server.health_address` | none | Serve health checks, such as `0.0.0.0:9091` |
+| `server.trusted_proxies`, `server.proxy_protocol` | none, `false` | Believe client addresses from your proxies. See [Deploy](/run/deployment/#behind-a-reverse-proxy). |
+| `server.max_connections_per_address` | `0` | Connections one client address may hold. `0` means no limit. Set `trusted_proxies` first behind a proxy. |
+| `telemetry.enabled`, `telemetry.sample_ratio` | `false`, `1.0` | Export metrics, traces and logs. See [Deploy](/run/deployment/#metrics-traces-and-logs). |
+| `telemetry.mask_pii` | `true` | Mask usernames, addresses and session ids in logs and traces |
 
 ## Keeping history
 

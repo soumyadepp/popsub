@@ -448,7 +448,7 @@ The defaults below are set in the `[limits]` section (section 9).
 - The server refuses to listen on a non-loopback address while `jwt_secret` is one of the published defaults or the admin password is `password`. On localhost it starts and logs a warning. The auth library also warns when constructed with those values.
 - Taken usernames get a generic "registration failed", so registration can't be used to discover accounts.
 - TLS is optional in the process: with `server.tls_cert` and `server.tls_key` set, every connection must complete a TLS handshake (TLS 1.2 or 1.3, through rustls with `ring`) before the WebSocket one, within the same 10 second deadline. Plain `ws://` clients are refused. The files are read at startup; a renewed certificate takes a restart. Client certificates aren't requested.
-- Or terminate TLS at a proxy listed in `server.trusted_proxies`. The README shows an nginx setup.
+- Or terminate TLS at a proxy listed in `server.trusted_proxies`. The deployment page on popsub.dev shows an nginx setup.
 
 ## 11. Failure modes
 
