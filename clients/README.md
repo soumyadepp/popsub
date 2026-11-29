@@ -24,14 +24,15 @@ A client library hides the protocol's bookkeeping, so an application only sees c
 
 **Connecting**
 
-- Logs in with a username and password (or takes a token), then sends `auth` with `protocol: 1` and the optional `session_id` and `clean_start`, plus `hold_resumed: true` whenever there is a `session_id` (see Durable sessions). `clean_start` is only sent on the first connection, never on reconnects.
+- Logs in with a username and password, takes a token, or calls a token provider (a function the application gives, returning a fresh token, such as one its backend signed), then sends `auth` with `protocol: 1` and the optional `session_id` and `clean_start`, plus `hold_resumed: true` whenever there is a `session_id` (see Durable sessions). `clean_start` is only sent on the first connection, never on reconnects.
 - Reads `limits` from `authenticated`. If nothing arrives from the server for `idle_timeout_secs + heartbeat_secs`, the connection is dead: drop it and reconnect. The server pings every `heartbeat_secs`; a client that can't see WebSocket pings (a browser's `WebSocket`) sends a `ping` request instead when it has heard nothing for `heartbeat_secs`, and counts the `pong`.
-- With password credentials, answers `auth_expiring` by logging in again and sending `auth` with the new token on the same connection.
+- With password credentials, answers `auth_expiring` by logging in again and sending `auth` with the new token on the same connection. With a token provider, answers it by calling the provider without holding up the connection, and sending `auth` with the new token on the same connection if that connection is still open. A provider that fails then is left alone: the connection closes when its token expires, and reconnecting calls it again.
+- A token provider that fails while connecting is a temporary failure: retry with the reconnect policy.
 
 **Reconnecting**
 
 - When the connection drops, reconnects with jittered exponential backoff: a random wait between zero and a ceiling that doubles from `initial` up to `max`, optionally giving up after `max_attempts`.
-- The close code decides whether to try. Never reconnect after `session_taken_over` (4003), `unsupported_protocol` (4006), `auth_failed` (4001) or `account_disabled` (4009). After `token_expired` (4004), reconnect only with password credentials. Otherwise reconnect, including when there is no close code.
+- The close code decides whether to try. Never reconnect after `session_taken_over` (4003), `unsupported_protocol` (4006), `auth_failed` (4001) or `account_disabled` (4009). After `token_expired` (4004), reconnect only with password credentials or a token provider. Otherwise reconnect, including when there is no close code.
 - A failed first connection with a rejected login (`invalid_credentials`) or other non-temporary refusal fails `connect` instead of retrying.
 - After reconnecting: topics listed in `authenticated.resumed` are left to the server, unless it answered `held: true`, in which case the client subscribes to them again from `resume` (see Durable sessions). Every other subscribed topic is subscribed again from `{"seq": next_expected}`, never from the original `from`, so nothing still in the log is missed. Confirmed publishes still waiting for `published` are resent with the same request id and `message_id`, so the server stores them once. QoS 0 publishes made while disconnected (up to a bound) are sent.
 

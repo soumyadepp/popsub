@@ -99,6 +99,16 @@ type requestCommand struct {
 // closeCommand asks the engine to close the connection and stop.
 type closeCommand struct{}
 
+// renewCommand carries a token the TokenProvider fetched to refresh a
+// connection's token. It is dropped on any connection but the one that
+// asked, since a new connection fetched its own.
+type renewCommand struct {
+	// conn is the connection that asked.
+	conn *websocket.Conn
+	// token is the fresh token.
+	token string
+}
+
 // publishResult is the outcome of a confirmed publish.
 type publishResult struct {
 	// published is the result, when err is nil.
@@ -336,10 +346,11 @@ func (e *engine) signalReady(err *Error) {
 
 // shouldReconnect decides whether to reconnect after a connection was
 // lost: by the close code, except that an expired token only allows it
-// with password credentials, which log in again.
+// with password credentials, which log in again, or a token provider,
+// which fetches a fresh token.
 func (e *engine) shouldReconnect(code CloseCode) bool {
 	if code == CloseTokenExpired {
-		return e.cfg.Credentials.usesPassword()
+		return e.cfg.Credentials.usesPassword() || e.cfg.Credentials.usesProvider()
 	}
 	return code.shouldReconnect()
 }
@@ -426,6 +437,14 @@ func (e *engine) connect() (*websocket.Conn, []string, *connectFailure) {
 	}
 	conn.SetReadLimit(readLimit)
 	token := e.cfg.Credentials.Token
+	if e.cfg.Credentials.usesProvider() {
+		fetched, failure := fetchToken(ctx, e.cfg.Credentials.TokenProvider)
+		if failure != nil {
+			conn.CloseNow()
+			return nil, nil, failure
+		}
+		token = fetched
+	}
 	if e.cfg.Credentials.usesPassword() {
 		login := loginRequest{Type: "login", Username: e.cfg.Credentials.Username, Password: e.cfg.Credentials.Password}
 		reply, failure := e.exchange(ctx, conn, e.takeID(), login)
@@ -970,8 +989,45 @@ func (e *engine) onCommand(conn *websocket.Conn, command any) error {
 		id := e.takeID()
 		e.pending[id] = pendingRequest{reply: c.reply}
 		return e.send(conn, id, c.message)
+	case renewCommand:
+		if c.conn != conn {
+			return nil
+		}
+		id := e.takeID()
+		e.pending[id] = pendingReauth{}
+		return e.send(conn, id, authRequest{Type: "auth", Token: c.token, Protocol: protocolVersion})
 	}
 	return nil
+}
+
+// renew fetches a fresh token in a goroutine of its own, so a slow backend
+// doesn't hold up the connection, and queues it as a renewCommand for the
+// connection that asked. A failure is dropped: the connection closes when
+// its token expires, and reconnecting fetches again.
+func (e *engine) renew(conn *websocket.Conn) {
+	provider := e.cfg.Credentials.TokenProvider
+	go func() {
+		ctx, cancel := context.WithTimeout(e.ctx, e.cfg.RequestTimeout)
+		defer cancel()
+		token, failure := fetchToken(ctx, provider)
+		if failure != nil {
+			return
+		}
+		e.queue.push(renewCommand{conn: conn, token: token})
+	}()
+}
+
+// fetchToken calls a TokenProvider and checks it returned a token. A
+// failure is retryable.
+func fetchToken(ctx context.Context, provider func(context.Context) (string, error)) (string, *connectFailure) {
+	token, err := provider(ctx)
+	if err != nil {
+		return "", &connectFailure{err: connectError("the token provider failed", err), retry: true}
+	}
+	if token == "" {
+		return "", &connectFailure{err: connectError("the token provider returned no token", nil), retry: true}
+	}
+	return token, nil
 }
 
 // onFrame acts on a frame from the server.
@@ -1032,6 +1088,9 @@ func (e *engine) onFrame(conn *websocket.Conn, frame *serverFrame) error {
 			relogin := e.takeID()
 			e.pending[relogin] = pendingRelogin{}
 			return e.send(conn, relogin, loginRequest{Type: "login", Username: e.cfg.Credentials.Username, Password: e.cfg.Credentials.Password})
+		}
+		if e.cfg.Credentials.usesProvider() {
+			e.renew(conn)
 		}
 	case "logged_in":
 		if _, ok := pending.(pendingRelogin); ok {

@@ -1,6 +1,7 @@
 package popsub
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"time"
@@ -19,7 +20,7 @@ const (
 )
 
 // Credentials say how the client proves who it is: a username and password,
-// or a token obtained elsewhere.
+// a token obtained elsewhere, or a function that fetches fresh tokens.
 type Credentials struct {
 	// Username is the username, for password credentials.
 	Username string
@@ -29,6 +30,12 @@ type Credentials struct {
 	// it: when it expires the client stops with KindClosed, after an
 	// AuthExpiring event.
 	Token string
+	// TokenProvider fetches a fresh token, such as from your backend, which
+	// signs short-lived tokens for its signed-in users. Used when Username
+	// is empty. The client calls it on every connection, when the server
+	// warns the token is about to expire, and to reconnect after it did
+	// expire. An error is retried like a failed connection.
+	TokenProvider func(ctx context.Context) (string, error)
 }
 
 // PasswordCredentials builds password credentials. The client logs in on
@@ -40,6 +47,18 @@ func PasswordCredentials(username, password string) Credentials {
 // TokenCredentials builds credentials from a JWT obtained elsewhere.
 func TokenCredentials(token string) Credentials {
 	return Credentials{Token: token}
+}
+
+// ProviderCredentials builds credentials that call fetch whenever the
+// client needs a token.
+func ProviderCredentials(fetch func(ctx context.Context) (string, error)) Credentials {
+	return Credentials{TokenProvider: fetch}
+}
+
+// usesProvider reports whether the client fetches its tokens from a
+// TokenProvider, and so can fetch a fresh one after its token expires.
+func (c Credentials) usesProvider() bool {
+	return c.Username == "" && c.TokenProvider != nil
 }
 
 // usesPassword reports whether the client logs in with a username and
@@ -167,8 +186,8 @@ func (c Config) withDefaults() (Config, error) {
 	if u.Scheme != "ws" && u.Scheme != "wss" {
 		return c, configError("the URL must start with ws:// or wss://")
 	}
-	if c.Credentials.Username == "" && c.Credentials.Token == "" {
-		return c, configError("credentials need a username and password, or a token")
+	if c.Credentials.Username == "" && c.Credentials.Token == "" && c.Credentials.TokenProvider == nil {
+		return c, configError("credentials need a username and password, a token, or a token provider")
 	}
 	if c.Reconnect.Initial <= 0 {
 		c.Reconnect.Initial = DefaultReconnectInitial

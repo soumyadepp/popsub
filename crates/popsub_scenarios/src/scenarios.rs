@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::driver::{Driver, connect_args};
+use crate::driver::{Driver, connect_args, token_connect_args};
 use crate::server::{Backend, ScenarioServer};
 
 /// How long to wait for an event that should arrive.
@@ -67,6 +67,12 @@ pub const SCENARIOS: &[(&str, Scenario)] = &[
         Box::pin(topic_admin_round_trip(d))
     }),
     ("backup_round_trip", |d| Box::pin(backup_round_trip(d))),
+    ("token_provider_renews_before_expiry", |d| {
+        Box::pin(token_provider_renews_before_expiry(d))
+    }),
+    ("token_provider_reconnects_with_a_fresh_token", |d| {
+        Box::pin(token_provider_reconnects_with_a_fresh_token(d))
+    }),
     ("wildcard_subscription_follows_topics", |d| {
         Box::pin(wildcard_subscription_follows_topics(d))
     }),
@@ -846,6 +852,83 @@ async fn backup_round_trip(command: String) -> Outcome {
         again["kind"] == "server" && again["code"] == "backup_exists",
         || format!("expected backup_exists, got {again}"),
     )
+}
+
+/// Checks that a client with a token provider renews its token on the same
+/// connection when the server warns it is about to expire, and keeps
+/// receiving. The first token expires in 62 seconds, so the warning comes
+/// about two seconds in.
+///
+/// Args:
+///     command: The driver command.
+///
+/// Raises:
+///     String: Why it failed.
+async fn token_provider_renews_before_expiry(command: String) -> Outcome {
+    let server = ScenarioServer::start(Backend::Memory).await?;
+    let grants = json!({"subscribe": ["chat/#"], "publish": ["chat/#"]});
+    let tokens = [
+        server.token("user-1", 62, grants.clone())?,
+        server.token("user-1", 300, grants)?,
+    ];
+    let client = connected(
+        &command,
+        "client",
+        token_connect_args(&server.url(), &tokens),
+    )
+    .await?;
+    client
+        .ok("subscribe", json!({"topic": "chat/room", "from": "new"}))
+        .await?;
+    client
+        .event(Duration::from_secs(8), "auth_refreshed", |e| {
+            e["event"] == "auth_refreshed"
+        })
+        .await?;
+    let seq = server.publish("chat/room", "after renewal", 1).await?;
+    let got = client.messages("chat/room", 1, WAIT).await;
+    check(got == vec![seq], || {
+        format!("expected seq {seq} after the renewal, got {got:?}")
+    })
+}
+
+/// Checks that a client with a token provider fetches a fresh token when it
+/// reconnects. The second token grants a topic the first doesn't, so a
+/// subscribe to it only succeeds once the client has used the second.
+///
+/// Args:
+///     command: The driver command.
+///
+/// Raises:
+///     String: Why it failed.
+async fn token_provider_reconnects_with_a_fresh_token(command: String) -> Outcome {
+    let mut server = ScenarioServer::start(Backend::Memory).await?;
+    let tokens = [
+        server.token("user-1", 300, json!({"subscribe": ["chat/#"]}))?,
+        server.token("user-1", 300, json!({"subscribe": ["chat/#", "news/#"]}))?,
+    ];
+    let client = connected(
+        &command,
+        "client",
+        token_connect_args(&server.url(), &tokens),
+    )
+    .await?;
+    let refused = client
+        .fails("subscribe", json!({"topic": "news/today", "from": "new"}))
+        .await?;
+    check(
+        refused["kind"] == "server" && refused["code"] == "not_authorized",
+        || format!("expected not_authorized before reconnecting, got {refused}"),
+    )?;
+    server.pause().await;
+    server.resume().await?;
+    client
+        .event(WAIT, "connected", |e| e["event"] == "connected")
+        .await?;
+    client
+        .ok("subscribe", json!({"topic": "news/today", "from": "new"}))
+        .await?;
+    Ok(())
 }
 
 /// Checks a wildcard subscription: an existing topic is replayed as asked,

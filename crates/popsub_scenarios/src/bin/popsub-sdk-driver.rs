@@ -199,23 +199,40 @@ async fn connect(state: &Arc<State>, out: &Out, command: &Value) -> Result<Value
     let millis =
         |value: &Value, default: u64| Duration::from_millis(value.as_u64().unwrap_or(default));
     let reconnect = &command["reconnect"];
-    let mut config = ClientConfig::new(
-        text("url"),
-        Credentials::password(text("username"), text("password")),
-    )
-    .reconnect(ReconnectPolicy {
-        initial: millis(&reconnect["initial_ms"], 250),
-        max: millis(&reconnect["max_ms"], 30_000),
-        max_attempts: reconnect["max_attempts"]
-            .as_u64()
-            .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
-    })
-    .request_timeout(millis(&command["request_timeout_ms"], 30_000))
-    .ack_mode(if command["ack_mode"] == "manual" {
-        AckMode::Manual
-    } else {
-        AckMode::Auto
-    });
+    let credentials = match command["tokens"].as_array() {
+        Some(tokens) => {
+            let tokens: Arc<Vec<String>> = Arc::new(
+                tokens
+                    .iter()
+                    .map(|t| t.as_str().unwrap_or_default().to_string())
+                    .collect(),
+            );
+            let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            Credentials::provider(move || {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let token = tokens
+                    .get(n.min(tokens.len().saturating_sub(1)))
+                    .cloned()
+                    .ok_or_else(|| "no tokens were given".to_string());
+                async move { token }
+            })
+        }
+        None => Credentials::password(text("username"), text("password")),
+    };
+    let mut config = ClientConfig::new(text("url"), credentials)
+        .reconnect(ReconnectPolicy {
+            initial: millis(&reconnect["initial_ms"], 250),
+            max: millis(&reconnect["max_ms"], 30_000),
+            max_attempts: reconnect["max_attempts"]
+                .as_u64()
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        })
+        .request_timeout(millis(&command["request_timeout_ms"], 30_000))
+        .ack_mode(if command["ack_mode"] == "manual" {
+            AckMode::Manual
+        } else {
+            AckMode::Auto
+        });
     if let Some(session) = command["session_id"].as_str() {
         config = config.session(session);
     }

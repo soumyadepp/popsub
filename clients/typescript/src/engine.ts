@@ -6,7 +6,7 @@
  * it ends. The close code decides what happens next: reconnect with
  * jittered backoff, or stop for good (`session_taken_over`,
  * `unsupported_protocol`, `auth_failed`, `account_disabled`, rejected
- * credentials, and `token_expired` with token credentials). After
+ * credentials, and `token_expired` with a fixed token). After
  * reconnecting it resubscribes every topic from the next `seq` it expects
  * (a topic the server lists as resumed for a durable session is instead
  * subscribed again from `resume` when the server holds the session's
@@ -607,14 +607,16 @@ export class Engine {
    *
    * @param code - The server's close code, if it sent one.
    * @returns True to reconnect. An expired token only allows it with
-   *   password credentials, which log in again.
+   *   password credentials, which log in again, or a token provider, which
+   *   fetches a fresh token.
    */
   #shouldReconnect(code: CloseCode | null): boolean {
     if (code === null) {
       return true;
     }
     if (code === 4004) {
-      return "password" in this.#config.credentials;
+      const credentials = this.#config.credentials;
+      return "password" in credentials || "tokenProvider" in credentials;
     }
     return shouldReconnect(code);
   }
@@ -699,6 +701,8 @@ export class Engine {
       let token: string;
       if ("token" in credentials) {
         token = credentials.token;
+      } else if ("tokenProvider" in credentials) {
+        token = await fetchToken(credentials.tokenProvider);
       } else {
         const reply = await handshake.exchange(this.#takeId(), {
           type: "login",
@@ -929,6 +933,30 @@ export class Engine {
       return;
     }
     socket.send(encodeFrame(message, id));
+  }
+
+  /**
+   * Fetches a fresh token from the provider and sends it as a repeat `auth`
+   * on the connection that asked, which refreshes its token. If that
+   * connection has ended by the time the token arrives, it is dropped: a new
+   * connection fetched its own. A failed fetch is left for the connection
+   * to close when its token expires, and reconnecting fetches again.
+   *
+   * @param provider - The token provider.
+   */
+  #renew(provider: () => Promise<string>): void {
+    const connection = this.#connection;
+    fetchToken(provider).then(
+      (token) => {
+        if (this.#connection !== connection) {
+          return;
+        }
+        const authId = this.#takeId();
+        this.#pending.set(authId, { kind: "reauth" });
+        this.#send({ type: "auth", token, protocol: PROTOCOL_VERSION }, authId);
+      },
+      () => undefined,
+    );
   }
 
   /**
@@ -1222,6 +1250,8 @@ export class Engine {
           this.#pending.set(loginId, { kind: "relogin" });
           const { username, password } = this.#config.credentials;
           this.#send({ type: "login", username, password }, loginId);
+        } else if ("tokenProvider" in this.#config.credentials) {
+          this.#renew(this.#config.credentials.tokenProvider);
         }
         break;
       case "logged_in":
@@ -1449,4 +1479,26 @@ export class Engine {
     this.emitter.clear();
     this.#finish();
   }
+}
+
+/**
+ * Calls a token provider and checks what it returns.
+ *
+ * @param provider - The token provider.
+ * @returns The token.
+ * @throws PopSubError of kind `connect` when the provider rejects or returns
+ *   something other than a non-empty string, so the attempt is retried.
+ */
+async function fetchToken(provider: () => Promise<string>): Promise<string> {
+  let token: unknown;
+  try {
+    token = await provider();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new PopSubError("connect", `the token provider failed: ${message}`, { cause: error });
+  }
+  if (typeof token !== "string" || token === "") {
+    throw new PopSubError("connect", "the token provider returned no token");
+  }
+  return token;
 }

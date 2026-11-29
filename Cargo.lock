@@ -1857,7 +1857,9 @@ name = "popsub_scenarios"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "clap",
+ "jsonwebtoken",
  "popsub_auth",
  "popsub_broker",
  "popsub_config",
@@ -1865,6 +1867,7 @@ dependencies = [
  "popsub_sdk",
  "popsub_storage",
  "popsub_transport",
+ "rcgen",
  "serde_json",
  "tempfile",
  "tokio",

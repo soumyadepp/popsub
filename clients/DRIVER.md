@@ -40,6 +40,8 @@ A command is `{"id": <integer>, "op": "<name>", ...arguments}`. Every command ge
  "reconnect": {"initial_ms": 20, "max_ms": 200, "max_attempts": null}, "request_timeout_ms": 10000}
 ```
 
+Instead of `username` and `password`, `"tokens": ["...", "..."]` gives the client a token provider that returns the tokens in order, then the last one again.
+
 Creates the client and waits for its first connection. `session_id` may be absent or `null` (ephemeral). `ack_mode` is `auto` or `manual`. `max_attempts` is an integer or `null` (keep trying). Responds `{"ok": true}` once connected and authenticated. A rejected login is a `server` error with code `invalid_credentials`.
 
 From here on the driver forwards the client's events (below) until it exits.

@@ -25,7 +25,7 @@ from typing import Any, TypeAlias
 
 from popsub.admin import Admin
 from popsub.client import Client
-from popsub.config import AckMode, ClientConfig, PasswordCredentials, ReconnectPolicy
+from popsub.config import AckMode, ClientConfig, Credentials, PasswordCredentials, ProviderCredentials, ReconnectPolicy
 from popsub.errors import ClosedError, PopSubError, ProtocolError, ServerError
 from popsub.message import Message, Subscription
 from popsub.protocol import Access, RoleSpec, StartFrom
@@ -99,6 +99,41 @@ def _seconds(value: Any, default_ms: int) -> float:
     return value / 1000.0
 
 
+def _credentials(command: Command) -> Credentials:
+    """Reads a `connect` command's credentials.
+
+    Args:
+        command: The `connect` command.
+
+    Returns:
+        A token provider handing out `tokens` in order, then the last one
+        again, or a username and password.
+    """
+    tokens = command.get("tokens")
+    if isinstance(tokens, list):
+        given = [str(token) for token in tokens]
+        calls = 0
+
+        async def provider() -> str:
+            """Returns the next token.
+
+            Returns:
+                The token.
+
+            Raises:
+                ValueError: When no tokens were given.
+            """
+            nonlocal calls
+            if not given:
+                raise ValueError("no tokens were given")
+            token = given[min(calls, len(given) - 1)]
+            calls += 1
+            return token
+
+        return ProviderCredentials(provider)
+    return PasswordCredentials(str(command.get("username", "")), str(command.get("password", "")))
+
+
 def config_from_command(command: Command) -> ClientConfig:
     """Builds a client configuration from a `connect` command.
 
@@ -113,7 +148,7 @@ def config_from_command(command: Command) -> ClientConfig:
     session_id = command.get("session_id")
     return ClientConfig(
         url=str(command.get("url", "")),
-        credentials=PasswordCredentials(str(command.get("username", "")), str(command.get("password", ""))),
+        credentials=_credentials(command),
         session_id=session_id if isinstance(session_id, str) else None,
         clean_start=bool(command.get("clean_start", False)),
         ack_mode=AckMode.MANUAL if command.get("ack_mode") == "manual" else AckMode.AUTO,

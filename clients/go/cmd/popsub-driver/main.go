@@ -33,6 +33,9 @@ type command struct {
 	Username string `json:"username"`
 	// Password is the password, for connect.
 	Password string `json:"password"`
+	// Tokens are handed out in order by a token provider, then the last
+	// one again, for connect; empty means password credentials.
+	Tokens []string `json:"tokens"`
 	// SessionID names a durable session, for connect; null is ephemeral.
 	SessionID *string `json:"session_id"`
 	// CleanStart discards the session's subscriptions, for connect.
@@ -269,6 +272,28 @@ func (d *driver) handle(c *command) (map[string]any, failure) {
 	}
 }
 
+// credentials reads a connect command's credentials: a token provider
+// handing out Tokens in order, then the last one again, or the username
+// and password.
+func (c *command) credentials() popsub.Credentials {
+	if c.Tokens == nil {
+		return popsub.PasswordCredentials(c.Username, c.Password)
+	}
+	tokens := c.Tokens
+	var mu sync.Mutex
+	next := 0
+	return popsub.ProviderCredentials(func(context.Context) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(tokens) == 0 {
+			return "", errors.New("no tokens were given")
+		}
+		token := tokens[min(next, len(tokens)-1)]
+		next++
+		return token, nil
+	})
+}
+
 // body reads a publish command's bytes field. It returns the decoded
 // bytes and true when the command carries one, false when it carries a
 // text payload instead, and a config error when bytes isn't base64.
@@ -300,7 +325,7 @@ func encodedBytes(message popsub.Message) any {
 func (d *driver) connect(c *command) (map[string]any, failure) {
 	cfg := popsub.Config{
 		URL:         c.URL,
-		Credentials: popsub.PasswordCredentials(c.Username, c.Password),
+		Credentials: c.credentials(),
 		CleanStart:  c.CleanStart,
 		Reconnect: popsub.ReconnectPolicy{
 			Initial: time.Duration(c.Reconnect.InitialMs) * time.Millisecond,
