@@ -39,8 +39,10 @@ Payloads are always strings:
 
 <ConnectionLifecycle />
 
-A connection logs in, then sends `auth` with the token. Anything other than `login`, `register`
-or `ping` before that is refused and the connection is closed.
+A connection logs in, then sends `auth` with the token. A client holding a token from your
+backend skips the login and sends `auth` straight away (see
+[Tokens from your backend](/run/backend-tokens/)). Anything other than `login`, `register` or
+`ping` before `auth` is refused and the connection is closed.
 
 Once authenticated, it can do everything else.
 

@@ -17,11 +17,11 @@ const cells = Array.from({ length: kept.last + 1 }, (_, i) => {
 });
 
 const rows = [
-  { label: '{"seq": 1}', note: "1 was trimmed", from: kept.first, truncatedFrom: 1 },
-  { label: '{"seq": 6}', from: 6 },
-  { label: '{"last": 3}', from: 8 },
-  { label: '"resume"', note: "session read to 8", from: 9 },
-  { label: '"new"', from: null },
+  { label: "from message 1", note: '{"seq": 1}', from: kept.first, truncatedFrom: 1 },
+  { label: "from message 6", note: '{"seq": 6}', from: 6 },
+  { label: "the last 3", note: '{"last": 3}', from: 8 },
+  { label: "where it left off", note: '"resume", read to 8', from: 9 },
+  { label: "only new ones", note: '"new"', from: null },
 ];
 const height = rowY(rows.length - 1) + 20;
 ---

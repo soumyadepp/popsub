@@ -1,7 +1,9 @@
 ---
 /**
  * A worker with a durable session runs, stops and starts again. While it is stopped, one known
- * topic gets a message and a new matching topic appears; on restart the session delivers both.
+ * topic gets a message and a new matching topic appears; on restart the session delivers all
+ * three, shown as labelled arrivals so each can be matched to its message. The session keeps
+ * only the topics' read positions, not the pattern: the worker subscribes to the pattern again.
  */
 const phases = [
   { label: "running", x: 130, w: 200 },
@@ -11,10 +13,15 @@ const phases = [
 const lanes = { a: 66, b: 118, worker: 204 };
 const r = 13;
 const messages = [
-  { lane: "a", x: 200, seq: 1, arrive: 200 },
-  { lane: "a", x: 425, seq: 2, arrive: 650 },
-  { lane: "b", x: 395, seq: 1, arrive: 590 },
-  { lane: "b", x: 470, seq: 2, arrive: 620 },
+  { lane: "a", x: 200, seq: 1 },
+  { lane: "a", x: 425, seq: 2 },
+  { lane: "b", x: 395, seq: 1 },
+  { lane: "b", x: 470, seq: 2 },
+];
+const arrivals = [
+  { x: 545, text: "42 #2" },
+  { x: 613, text: "43 #1" },
+  { x: 681, text: "43 #2" },
 ];
 const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
 ---
@@ -24,9 +31,10 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
     <svg viewBox="0 0 760 250" role="img" aria-labelledby="session-resume-title">
       <title id="session-resume-title">
         A worker subscribed to orders/# reads orders/42 message 1 and stops. While it is stopped,
-        orders/42 gets message 2 and a new topic, orders/cli, gets messages 1 and 2. The server
-        keeps the session's place: orders/42 read to 1. When the worker starts again it receives
-        orders/cli 1 and 2 and orders/42 2.
+        orders/42 gets message 2 and a new topic, orders/43, gets messages 1 and 2. The server
+        keeps the session's place: orders/42 read to 1. When the worker starts again it
+        subscribes to orders/# again and receives orders/42 message 2 and orders/43 messages 1
+        and 2.
       </title>
 
       {
@@ -39,7 +47,7 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
       }
 
       <text class="lane-label" x="0" y={lanes.a + 4.5}>orders/42</text>
-      <text class="lane-label" x="0" y={lanes.b + 4.5}>orders/cli</text>
+      <text class="lane-label" x="0" y={lanes.b + 4.5}>orders/43</text>
       <text class="lane-label strong" x="0" y={lanes.worker + 4.5}>worker</text>
 
       <line class="lane" x1="130" x2="750" y1={lanes.a} y2={lanes.a} />
@@ -48,11 +56,7 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
       <text class="tiny" x="372" y={lanes.b - 20}>created</text>
       <line class="tick" x1="372" x2="372" y1={lanes.b - 14} y2={lanes.b + 6} />
 
-      {
-        messages.map((m) => (
-          <line class="delivery" x1={m.x} y1={laneY(m.lane) + r} x2={m.arrive} y2={lanes.worker - 7} />
-        ))
-      }
+      <line class="delivery" x1="200" y1={lanes.a + r} x2="200" y2={lanes.worker - 7} />
       {
         messages.map((m) => (
           <g class="msg">
@@ -64,7 +68,18 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
 
       <line class="worker" x1="130" x2="330" y1={lanes.worker} y2={lanes.worker} />
       <line class="worker" x1="530" x2="750" y1={lanes.worker} y2={lanes.worker} />
-      {messages.map((m) => <circle class="arrival" cx={m.arrive} cy={lanes.worker} r="5.5" />)}
+      <circle class="arrival" cx="200" cy={lanes.worker} r="5.5" />
+
+      <text class="tiny" x="645" y={lanes.worker - 34}>subscribes to orders/# again</text>
+      <text class="tiny" x="645" y={lanes.worker - 20}>and gets what it missed</text>
+      {
+        arrivals.map((a) => (
+          <g class="chip">
+            <rect x={a.x} y={lanes.worker - 11} width="60" height="22" rx="11" />
+            <text x={a.x + 30} y={lanes.worker + 4.5}>{a.text}</text>
+          </g>
+        ))
+      }
 
       <g class="store">
         <rect x="345" y={lanes.worker - 22} width="170" height="44" rx="6" />
@@ -75,8 +90,11 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
   </div>
   <figcaption>
     The worker subscribes to <code>orders/#</code> with the session <code>orders-worker</code>.
-    While it's stopped, <code>orders/42</code> gets message 2 and <code>orders/cli</code> is
-    created. When it starts again it gets all three, each in order.
+    While it's stopped, <code>orders/42</code> gets message 2 and a new topic,
+    <code>orders/43</code>, gets messages 1 and 2. The server remembers how far the worker read
+    <code>orders/42</code>. When the worker starts again it subscribes to <code>orders/#</code>
+    with <code>{"{"}"seq": 1{"}"}</code>: <code>orders/42</code> carries on from where it read, and
+    <code>orders/43</code> starts at its first message.
   </figcaption>
 </figure>
 
@@ -155,6 +173,16 @@ const laneY = (lane: string) => (lane === "a" ? lanes.a : lanes.b);
   }
   .arrival {
     fill: var(--pop-signal);
+  }
+  .chip rect {
+    fill: var(--sl-color-bg);
+    stroke: var(--pop-signal);
+    stroke-width: 1.5;
+  }
+  .chip text {
+    text-anchor: middle;
+    font-size: 12px;
+    fill: var(--sl-color-white);
   }
   .store rect {
     fill: var(--sl-color-bg);

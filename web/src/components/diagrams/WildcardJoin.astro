@@ -9,7 +9,7 @@ const topicW = 170;
 const topics = [
   { name: "orders/42", y: 34, kind: "joined" },
   { name: "orders/eu/7", y: 86, kind: "joined" },
-  { name: "orders/cli", y: 138, kind: "later", note: "joined when created" },
+  { name: "orders/43", y: 138, kind: "later", note: "joined when created" },
   { name: "invoices/9", y: 190, kind: "skip", note: "doesn't match" },
 ];
 const startX = sub.x + sub.w;
@@ -25,7 +25,7 @@ const curve = (y: number) => {
     <svg viewBox="0 0 760 236" role="img" aria-labelledby="wildcard-join-title">
       <title id="wildcard-join-title">
         A subscription to orders/# joins orders/42 and orders/eu/7 straight away, joins
-        orders/cli when that topic is created, and skips invoices/9, which doesn't match.
+        orders/43 when that topic is created, and skips invoices/9, which doesn't match.
       </title>
       <g class="sub">
         <rect x={sub.x} y={sub.y} width={sub.w} height={sub.h} rx="7" />
@@ -83,11 +83,11 @@ const curve = (y: number) => {
   }
   .topic.skip rect {
     fill: none;
-    stroke: var(--sl-color-gray-5);
+    stroke: var(--sl-color-gray-4);
     stroke-dasharray: 4 3;
   }
   .topic.skip text {
-    fill: var(--sl-color-gray-4);
+    fill: var(--sl-color-gray-3);
   }
   .note {
     text-anchor: start;
@@ -95,7 +95,7 @@ const curve = (y: number) => {
     fill: var(--sl-color-gray-3);
   }
   .topic.skip .note {
-    fill: var(--sl-color-gray-4);
+    fill: var(--sl-color-gray-3);
   }
   .link {
     fill: none;
