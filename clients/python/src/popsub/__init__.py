@@ -36,6 +36,7 @@ from popsub.config import (
     ClientConfig,
     Credentials,
     PasswordCredentials,
+    ProviderCredentials,
     ReconnectPolicy,
     TokenCredentials,
 )
@@ -101,6 +102,7 @@ __all__ = [
     "PasswordCredentials",
     "PopSubError",
     "ProtocolError",
+    "ProviderCredentials",
     "Published",
     "ReconnectPolicy",
     "RequestTimeoutError",

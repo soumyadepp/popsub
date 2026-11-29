@@ -35,7 +35,8 @@ use std::time::Duration;
 
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use popsub_auth::{
-    AuthConfig, AuthError, AuthService, DefaultUserRole, InMemoryUserStore, UserStore,
+    AuthConfig, AuthError, AuthService, DefaultUserRole, InMemoryUserStore, IssuedIdentity, Issuer,
+    UserStore,
 };
 use popsub_broker::{PublishSink, SharedBroker, close_message, session_key};
 use popsub_config::{LimitSettings, ServerSettings};
@@ -533,6 +534,21 @@ impl Server {
         self
     }
 
+    /// Accepts tokens signed by application backends: each issuer's tokens
+    /// name the user and what they may subscribe and publish to.
+    ///
+    /// Args:
+    ///     issuers: The issuers, tried in order.
+    ///     max_token_secs: The longest an issuer's token may still have to
+    ///         live when it is used, in seconds.
+    ///
+    /// Returns:
+    ///     The server, accepting those tokens.
+    pub fn with_issuers(self, issuers: Vec<Issuer>, max_token_secs: u64) -> Self {
+        self.auth.set_issuers(issuers, max_token_secs);
+        self
+    }
+
     /// Sets how many topics one account may create, in place of the
     /// `[limits]` default of 100. Admins aren't limited.
     ///
@@ -688,7 +704,10 @@ impl Server {
     /// Args:
     ///     listener: The bound listener to accept connections from.
     pub async fn serve(self, listener: TcpListener) {
-        let _pruner = AbortOnDrop(tokio::spawn(prune_forever(self.limiters.clone())));
+        let _pruner = AbortOnDrop(tokio::spawn(prune_forever(
+            self.limiters.clone(),
+            self.auth.clone(),
+        )));
         loop {
             match listener.accept().await {
                 Ok((stream, peer)) => {
@@ -968,17 +987,23 @@ impl Server {
     }
 }
 
-/// Prunes idle rate limiter entries every `PRUNE_INTERVAL`, forever.
+/// Prunes idle rate limiter entries, and the grants of issued users whose
+/// tokens have expired, every `PRUNE_INTERVAL`, forever.
 ///
 /// Args:
 ///     limiters: The limiters to prune.
-async fn prune_forever(limiters: RateLimiters) {
+///     auth: The auth service holding issued users' grants.
+async fn prune_forever(limiters: RateLimiters, auth: Arc<AuthService>) {
     let mut ticker = tokio::time::interval(PRUNE_INTERVAL);
     loop {
         ticker.tick().await;
         let pruned = limiters.prune_idle();
         if pruned > 0 {
             info!(pruned, "pruned idle rate limiter entries");
+        }
+        let expired = auth.prune_issued();
+        if expired > 0 {
+            info!(expired, "forgot the grants of expired issuer tokens");
         }
     }
 }
@@ -1806,7 +1831,8 @@ impl Session {
     ///
     /// Args:
     ///     id: The request id.
-    ///     token: The JWT from a previous `login`.
+    ///     token: The JWT from a previous `login`, or one an application's
+    ///         backend signed, which goes to `authenticate_issued`.
     ///     protocol: The protocol version the client speaks; `None` means 1.
     ///     session_id: The durable session to hold, if any.
     ///     clean_start: Whether to discard the session's stored subscriptions.
@@ -1843,11 +1869,18 @@ impl Session {
         }
         let claims = match self.server.auth.validate_token(token) {
             Ok(claims) => claims,
-            Err(e) => {
-                warn!(client_id = %self.client_id, error = e.kind(), "authentication failed");
-                self.fail(id, ErrorCode::AuthFailed, "authentication failed", None)?;
-                return Ok(Flow::Close(CloseCode::AuthFailed));
-            }
+            Err(local) => match self.server.auth.verify_issued(token) {
+                Ok(identity) => {
+                    return self
+                        .authenticate_issued(id, identity, session_id, clean_start, hold_resumed)
+                        .await;
+                }
+                Err(issued) => {
+                    warn!(client_id = %self.client_id, error = local.kind(), issued_error = issued.kind(), "authentication failed");
+                    self.fail(id, ErrorCode::AuthFailed, "authentication failed", None)?;
+                    return Ok(Flow::Close(CloseCode::AuthFailed));
+                }
+            },
         };
         match self.server.auth.get_user(&claims.sub).await {
             Ok(Some(user)) if user.enabled && user.token_version == claims.ver => {}
@@ -1890,6 +1923,101 @@ impl Session {
             }
             Some(_) => {}
         }
+        self.attach(
+            id,
+            claims.sub,
+            claims.exp,
+            session_id,
+            clean_start,
+            hold_resumed,
+        )
+        .await
+    }
+
+    /// Signs a connection in with a token an application's backend signed,
+    /// or refreshes the token of one already signed in as the same user.
+    ///
+    /// The token's grants are kept for the user until it expires
+    /// (`AuthService::register_issued`). On a refresh whose grants differ
+    /// from the last ones, the user's live subscriptions the new grants no
+    /// longer allow are ended, as after an admin revokes a grant.
+    ///
+    /// Args:
+    ///     id: The request id.
+    ///     identity: The user and grants the checked token gives.
+    ///     session_id: The durable session to hold, if any.
+    ///     clean_start: Whether to discard the session's stored subscriptions.
+    ///     hold_resumed: Whether to leave stored subscriptions unattached.
+    ///
+    /// Returns:
+    ///     `Flow::Continue` when it succeeded, otherwise a closing flow.
+    ///
+    /// Raises:
+    ///     PopSubError::Serialization: When a reply can't be serialised.
+    ///     PopSubError::Client: When the outgoing channel is closed.
+    async fn authenticate_issued(
+        &self,
+        id: Option<&RequestId>,
+        identity: IssuedIdentity,
+        session_id: Option<&str>,
+        clean_start: bool,
+        hold_resumed: bool,
+    ) -> Result<Flow> {
+        let current = self.server.broker.with(|broker| {
+            broker
+                .clients
+                .get(&self.client_id)
+                .map(|client| (client.authenticated, client.username.clone()))
+        });
+        match current {
+            None => Ok(Flow::Stop),
+            Some((true, Some(user))) => {
+                if user == identity.username && self.server.auth.register_issued(&identity) {
+                    self.end_disallowed_subscriptions(&user).await;
+                }
+                self.refresh_token(id, &user, &identity.username, identity.exp)
+            }
+            Some(_) => {
+                self.server.auth.register_issued(&identity);
+                self.attach(
+                    id,
+                    identity.username,
+                    identity.exp,
+                    session_id,
+                    clean_start,
+                    hold_resumed,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Marks a connection as signed in as a user, holds its durable session
+    /// if it named one, and replies `authenticated`.
+    ///
+    /// Args:
+    ///     id: The request id.
+    ///     username: The user the token named.
+    ///     exp: When the token expires, in seconds since the Unix epoch.
+    ///     session_id: The durable session to hold, if any.
+    ///     clean_start: Whether to discard the session's stored subscriptions.
+    ///     hold_resumed: Whether to leave stored subscriptions unattached.
+    ///
+    /// Returns:
+    ///     `Flow::Continue` when it succeeded, otherwise a closing flow.
+    ///
+    /// Raises:
+    ///     PopSubError::Serialization: When a reply can't be serialised.
+    ///     PopSubError::Client: When the outgoing channel is closed.
+    async fn attach(
+        &self,
+        id: Option<&RequestId>,
+        username: String,
+        exp: usize,
+        session_id: Option<&str>,
+        clean_start: bool,
+        hold_resumed: bool,
+    ) -> Result<Flow> {
         if let Some(session_id) = session_id
             && !valid_session_id(session_id)
         {
@@ -1904,7 +2032,6 @@ impl Session {
             )?;
             return Ok(Flow::Close(CloseCode::AuthFailed));
         }
-        let username = claims.sub;
         let registered = self.server.broker.with(|broker| {
             broker
                 .clients
@@ -1919,7 +2046,7 @@ impl Session {
             warn!(client_id = %self.client_id, "client not registered");
             return Ok(Flow::Stop);
         }
-        self.set_token_expiry(claims.exp);
+        self.set_token_expiry(exp);
         self.auth_state().username = Some(username.clone());
         self.auth_state().session_id = session_id.map(str::to_string);
         let limits = self.server.limits();

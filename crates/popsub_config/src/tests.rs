@@ -226,6 +226,31 @@ fn limits_and_trusted_proxies_load_from_a_file() {
     assert_eq!(settings.limits.login_attempts, 5);
 }
 
+/// Checks that `[[server.issuers]]` entries load in order with their name,
+/// algorithm and key file, and that none are configured by default.
+#[test]
+fn issuers_load_from_the_config_file() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let file = dir.path().join("popsub.toml");
+    std::fs::write(
+        &file,
+        "[server]\nmax_token_secs = 600\n\n[[server.issuers]]\nname = \"myapp\"\nalgorithm = \"EdDSA\"\npublic_key = \"/etc/popsub/myapp.pem\"\n\n[[server.issuers]]\nname = \"admin-tool\"\nalgorithm = \"RS256\"\npublic_key = \"tool.pem\"\n",
+    )
+    .expect("write config");
+    let settings = load_config_from(&file, Some(Default::default())).expect("load failed");
+    assert_eq!(settings.server.max_token_secs, 600);
+    assert_eq!(settings.server.issuers.len(), 2);
+    assert_eq!(settings.server.issuers[0].name, "myapp");
+    assert_eq!(settings.server.issuers[0].algorithm, "EdDSA");
+    assert_eq!(
+        settings.server.issuers[0].public_key,
+        "/etc/popsub/myapp.pem"
+    );
+    assert_eq!(settings.server.issuers[1].algorithm, "RS256");
+    assert!(Settings::default().server.issuers.is_empty());
+    assert_eq!(Settings::default().server.max_token_secs, 3600);
+}
+
 /// Checks that `[[storage.topic_retention]]` entries load in order, take
 /// missing limits from `[storage.retention]`, and refuse a malformed pattern.
 #[test]

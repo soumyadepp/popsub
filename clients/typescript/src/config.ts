@@ -28,8 +28,20 @@ export interface TokenCredentials {
   token: string;
 }
 
+/**
+ * A function that fetches a fresh token, such as from your backend, which
+ * signs short-lived tokens for its signed-in users. The client calls it on
+ * every connection, when the server warns the token is about to expire, and
+ * to reconnect after it did expire. A rejection is retried like a failed
+ * connection.
+ */
+export interface ProviderCredentials {
+  /** Returns a fresh token. */
+  tokenProvider: () => Promise<string>;
+}
+
 /** How the client proves who it is. */
-export type Credentials = PasswordCredentials | TokenCredentials;
+export type Credentials = PasswordCredentials | TokenCredentials | ProviderCredentials;
 
 /**
  * When QoS 1 messages are acknowledged.
@@ -153,14 +165,20 @@ function positive(name: string, value: number): number {
  * @param credentials - The credentials.
  * @returns The copy.
  * @throws PopSubError of kind `config` when they are neither a username and
- *   password nor a token.
+ *   password, a token, nor a token provider.
  */
 function checkCredentials(credentials: unknown): Credentials {
   if (typeof credentials !== "object" || credentials === null) {
     throw invalid("credentials are required");
   }
   const fields = credentials as Record<string, unknown>;
-  const { token, username, password } = fields;
+  const { token, username, password, tokenProvider } = fields;
+  if ("tokenProvider" in fields) {
+    if (typeof tokenProvider !== "function") {
+      throw invalid("the token provider must be a function");
+    }
+    return { tokenProvider: tokenProvider as () => Promise<string> };
+  }
   if ("token" in fields) {
     if (typeof token !== "string" || token === "") {
       throw invalid("the token must be a non-empty string");
@@ -168,7 +186,7 @@ function checkCredentials(credentials: unknown): Credentials {
     return { token };
   }
   if (typeof username !== "string" || typeof password !== "string") {
-    throw invalid("credentials need a username and password, or a token");
+    throw invalid("credentials need a username and password, a token, or a token provider");
   }
   return { username, password };
 }

@@ -74,7 +74,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidURI, WebSocketException
 
 from popsub._state import Channel, TopicState, is_pattern, matches_pattern
-from popsub.config import AckMode, ClientConfig, PasswordCredentials
+from popsub.config import AckMode, ClientConfig, PasswordCredentials, ProviderCredentials
 from popsub.errors import (
     ClosedError,
     ConfigError,
@@ -244,7 +244,20 @@ class _Close:
     """Close the connection and stop."""
 
 
-_Command: TypeAlias = _Subscribe | _Unsubscribe | _Forget | _Publish | _Ack | _Request | _Close
+@dataclass
+class _Renewed:
+    """A token the provider fetched to refresh a connection's token.
+
+    Attributes:
+        connection: The connection that asked for it. Dropped on any other.
+        token: The token.
+    """
+
+    connection: object
+    token: str
+
+
+_Command: TypeAlias = _Subscribe | _Unsubscribe | _Forget | _Publish | _Ack | _Request | _Close | _Renewed
 
 
 @dataclass
@@ -431,6 +444,28 @@ def _settle(future: asyncio.Future[Any], result: Any = None, error: BaseExceptio
         future.set_result(result)
 
 
+async def _fetch_token(credentials: ProviderCredentials) -> str:
+    """Calls a token provider and checks what it returns.
+
+    Args:
+        credentials: The token provider.
+
+    Returns:
+        The token.
+
+    Raises:
+        _ConnectFailedError: Retryable, when the provider raises or returns
+            something other than a non-empty string.
+    """
+    try:
+        token = await credentials.token_provider()
+    except Exception as error:
+        raise _ConnectFailedError(ConnectError(f"the token provider failed: {error}"), True, error) from error
+    if not isinstance(token, str) or not token:
+        raise _ConnectFailedError(ConnectError("the token provider returned no token"), True)
+    return token
+
+
 def _server_error(frame: dict[str, Any]) -> ServerError:
     """Turns an `error` frame into an exception.
 
@@ -541,6 +576,7 @@ class Engine:
         self.stopped = False
         self.close_code: int | None = None
         self._task: asyncio.Task[None] | None = None
+        self._renewals: set[asyncio.Future[None]] = set()
         self._frame_handlers: dict[str, _FrameHandler] = {
             "message": self._on_message,
             "subscribed": self._on_subscribed,
@@ -681,12 +717,13 @@ class Engine:
 
         Returns:
             True to reconnect. `token_expired` allows it only with password
-            credentials, which log in again.
+            credentials, which log in again, or a token provider, which
+            fetches a fresh token.
         """
         if code is None:
             return True
         if code == CloseCode.TOKEN_EXPIRED:
-            return isinstance(self._config.credentials, PasswordCredentials)
+            return isinstance(self._config.credentials, (PasswordCredentials, ProviderCredentials))
         return code.should_reconnect
 
     async def _connect_unless_closed(
@@ -834,6 +871,8 @@ class Engine:
                 if reply.get("type") != "logged_in" or not isinstance(reply.get("token"), str):
                     raise _refusal(reply)
                 token = reply["token"]
+            elif isinstance(credentials, ProviderCredentials):
+                token = await _fetch_token(credentials)
             else:
                 token = credentials.token
             auth: dict[str, Any] = {"type": "auth", "token": token, "protocol": PROTOCOL_VERSION}
@@ -1341,6 +1380,12 @@ class Engine:
             request_id = self._take_id()
             self._pending[request_id] = _PendingRequest(command.reply)
             await self._send(connection, request_id, command.frame)
+        elif isinstance(command, _Renewed) and command.connection is connection:
+            request_id = self._take_id()
+            self._pending[request_id] = _PendingReauth()
+            await self._send(
+                connection, request_id, {"type": "auth", "token": command.token, "protocol": PROTOCOL_VERSION}
+            )
 
     async def _send_subscribe(self, connection: _Connection, command: _Subscribe) -> None:
         """Registers a subscribe and sends it.
@@ -1542,7 +1587,11 @@ class Engine:
         self._events.emit(Stalled(str(frame.get("topic", "")), int(frame.get("seq", 0))))
 
     async def _on_auth_expiring(self, connection: _Connection, frame: dict[str, Any], pending: _Pending | None) -> None:
-        """Reports the coming expiry and, with password credentials, logs in again.
+        """Reports the coming expiry and gets a fresh token.
+
+        With password credentials it logs in again. With a token provider it
+        fetches a token in a task of its own, so a slow backend doesn't hold
+        up the connection, and queues it as a `_Renewed` command.
 
         Args:
             connection: The connection.
@@ -1559,6 +1608,29 @@ class Engine:
             self._pending[request_id] = _PendingRelogin()
             login = {"type": "login", "username": credentials.username, "password": credentials.password}
             await self._send(connection, request_id, login)
+        elif isinstance(credentials, ProviderCredentials):
+            task = asyncio.ensure_future(self._renew(connection, credentials))
+            self._renewals.add(task)
+            task.add_done_callback(self._renewals.discard)
+
+    async def _renew(self, connection: _Connection, credentials: ProviderCredentials) -> None:
+        """Fetches a fresh token and queues it for the connection that asked.
+
+        A failure is only logged: the connection closes when its token
+        expires, and reconnecting fetches again.
+
+        Args:
+            connection: The connection whose token is expiring.
+            credentials: The token provider.
+        """
+        try:
+            token = await _fetch_token(credentials)
+        except _ConnectFailedError as failed:
+            log.warning("%s; the connection closes when its token expires", failed.error)
+            return
+        if not self.stopped:
+            self._commands.append(_Renewed(connection, token))
+            self._wake.set()
 
     async def _on_logged_in(self, connection: _Connection, frame: dict[str, Any], pending: _Pending | None) -> None:
         """Installs the token from a refresh login with a new `auth`.

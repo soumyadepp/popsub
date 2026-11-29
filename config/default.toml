@@ -18,6 +18,7 @@ proxy_protocol = false
 health_address = ""
 tls_cert = ""
 tls_key = ""
+max_token_secs = 3600
 
 [broker]
 max_connections = 1000

@@ -18,7 +18,7 @@ import { createInterface } from "node:readline";
 import type { BackupInfo, TopicInfo, User } from "./admin.js";
 import { decodeBase64, encodeBase64 } from "./base64.js";
 import { Client, type StartFrom } from "./client.js";
-import type { ClientConfig } from "./config.js";
+import type { ClientConfig, Credentials } from "./config.js";
 import { PopSubError } from "./errors.js";
 import type { ClientEvent } from "./events.js";
 import type { Access, RoleSpec } from "./protocol.js";
@@ -278,7 +278,7 @@ async function connect(state: State, command: Command): Promise<Json> {
   const sessionId = command.session_id;
   const config: ClientConfig = {
     url: text(command, "url"),
-    credentials: { username: text(command, "username"), password: text(command, "password") },
+    credentials: credentials(command),
     sessionId: typeof sessionId === "string" ? sessionId : null,
     cleanStart: command.clean_start === true,
     ackMode: command.ack_mode === "manual" ? "manual" : "auto",
@@ -370,6 +370,31 @@ async function admin(client: Client, command: Command): Promise<Json> {
     default:
       throw failure("protocol", `unknown admin method ${JSON.stringify(command.method)}`);
   }
+}
+
+/**
+ * Reads a `connect` command's credentials: a token provider handing out
+ * `tokens` in order, then the last one again, or a username and password.
+ *
+ * @param command - The `connect` command.
+ * @returns The credentials.
+ */
+function credentials(command: Command): Credentials {
+  const tokens = command.tokens;
+  if (Array.isArray(tokens)) {
+    const list = tokens.map((token) => (typeof token === "string" ? token : ""));
+    let next = 0;
+    return {
+      tokenProvider: () => {
+        const token = list[Math.min(next, list.length - 1)];
+        next += 1;
+        return token === undefined
+          ? Promise.reject(new Error("no tokens were given"))
+          : Promise.resolve(token);
+      },
+    };
+  }
+  return { username: text(command, "username"), password: text(command, "password") };
 }
 
 /**

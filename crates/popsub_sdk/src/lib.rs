@@ -43,7 +43,7 @@ mod tests;
 
 pub use admin::Admin;
 pub use client::Client;
-pub use config::{AckMode, ClientConfig, Credentials, ReconnectPolicy};
+pub use config::{AckMode, ClientConfig, Credentials, ReconnectPolicy, TokenProvider, TokenResult};
 pub use driver::Published;
 pub use error::Error;
 pub use message::{Event, Message, Subscription};

@@ -42,6 +42,7 @@ Also on `Client` and `ClientConfig`:
 - `admin()` sends the admin requests for accounts, grants and topics. They are never queued or resent.
 - `ack_mode(AckMode::Manual)` leaves acknowledging to the application, through `Message::ack`.
 - `add_root_certificates_pem` trusts a private CA for `wss://`.
+- `Credentials::provider(|| async { ... })` signs in with tokens your backend issues. The client calls it to connect, to reconnect, and when the server warns the token is about to expire, so short-lived tokens are renewed without dropping the connection.
 
 What the delivery guarantees are, and where they stop, is in the repository's [design document](https://github.com/soumyadepp/popsub/blob/main/docs/DESIGN.md). Version 0.x: the protocol and this API may still change between minor versions.
 

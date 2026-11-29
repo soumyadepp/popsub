@@ -4,8 +4,8 @@ An asyncio client for [PopSub](https://github.com/soumyadepp/popsub), a WebSocke
 
 The client handles the protocol's bookkeeping so an application only connects, subscribes, publishes, receives and acknowledges:
 
-- Logs in with a username and password (or takes a token) and authenticates with protocol version 1. With password credentials it logs in again when the server sends `auth_expiring`.
-- Reconnects with jittered exponential backoff, and reads the close code to decide whether to: never after `auth_failed` (4001), `session_taken_over` (4003), `unsupported_protocol` (4006) or `account_disabled` (4009), and after `token_expired` (4004) only with password credentials. A rejected login on the first connection fails `connect` without retrying.
+- Logs in with a username and password, takes a token, or calls a token provider, and authenticates with protocol version 1. When the server sends `auth_expiring` it logs in again, or calls the token provider, and refreshes the token on the same connection.
+- Reconnects with jittered exponential backoff, and reads the close code to decide whether to: never after `auth_failed` (4001), `session_taken_over` (4003), `unsupported_protocol` (4006) or `account_disabled` (4009), and after `token_expired` (4004) only with password credentials or a token provider. A rejected login on the first connection fails `connect` without retrying.
 - Treats the connection as dead when nothing (pings included) arrives for `idle_timeout_secs + heartbeat_secs` from the server's `limits`.
 - After reconnecting, subscribes again from `resume` to topics the server resumed for a durable session when it holds them (`held: true`) and leaves them to the server otherwise, subscribes every other topic again from `{"seq": next_expected}`, resends unconfirmed `publish_confirmed` calls with the same request id and `message_id`, and sends QoS 0 publishes held while disconnected (up to 10,000; the oldest are dropped first).
 - Sends `hold_resumed: true` in `auth` whenever it has a `session_id`, so that in a new process on an existing durable session the server sends nothing on a resumed topic until the application subscribes to it. When the server answers `held: true`, that subscribe is an ordinary one and a topic the application never subscribes to has nothing in flight.
@@ -142,7 +142,7 @@ Events: `Connected(resumed)`, `Disconnected(code, reconnecting)`, `Truncated(top
 | Field | Default | Meaning |
 |---|---|---|
 | `url` | | `ws://` or `wss://` |
-| `credentials` | | `PasswordCredentials(username, password)` or `TokenCredentials(token)` |
+| `credentials` | | `PasswordCredentials(username, password)`, `TokenCredentials(token)`, or `ProviderCredentials(fetch)`, where `fetch` is an async function returning a fresh token, called on every connection and when the server warns the token is about to expire |
 | `session_id` | `None` | A durable session to hold; None is ephemeral. |
 | `clean_start` | `False` | Discard the session's stored subscriptions; sent on the first connection only. |
 | `ack_mode` | `AckMode.AUTO` | `AUTO` acknowledges QoS 1 messages as they are handed over; `MANUAL` waits for `message.ack()`. |

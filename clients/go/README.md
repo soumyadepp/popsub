@@ -137,7 +137,7 @@ Base64 is about a third larger than the bytes it carries, and the server's paylo
 | Field | Default | Meaning |
 |---|---|---|
 | `URL` | required | `ws://` or `wss://` |
-| `Credentials` | required | `PasswordCredentials(user, pass)` (logs in on every connection, refreshes before expiry) or `TokenCredentials(jwt)` (can't refresh) |
+| `Credentials` | required | `PasswordCredentials(user, pass)` (logs in on every connection, refreshes before expiry), `TokenCredentials(jwt)` (can't refresh), or `ProviderCredentials(fetch)`, where `fetch(ctx)` returns a fresh token, called on every connection and when the server warns the token is about to expire |
 | `SessionID` | empty, ephemeral | A durable session to hold |
 | `CleanStart` | false | Discard the session's subscriptions, on the first connection only |
 | `AckMode` | `AckAuto` | `AckAuto` acknowledges QoS 1 as it is handed over; `AckManual` waits for `Message.Ack` |

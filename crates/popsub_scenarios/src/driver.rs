@@ -264,6 +264,25 @@ impl Driver {
     }
 }
 
+/// Builds `connect` arguments that give the client a token provider handing
+/// out `tokens` in order, then the last one again, with the same settings as
+/// `connect_args`.
+///
+/// Args:
+///     url: The server's URL.
+///     tokens: The tokens, in the order the provider returns them.
+///
+/// Returns:
+///     The arguments, to adjust before sending.
+pub fn token_connect_args(url: &str, tokens: &[String]) -> Value {
+    let mut args = connect_args(url, "", "");
+    let object = args.as_object_mut().expect("connect args are an object");
+    object.remove("username");
+    object.remove("password");
+    object.insert("tokens".to_string(), json!(tokens));
+    args
+}
+
 /// Builds `connect` arguments with fast reconnects.
 ///
 /// Args:

@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use popsub_auth::{InMemoryUserStore, UserStore};
+use popsub_auth::{InMemoryUserStore, Issuer, UserStore};
 use popsub_broker::{Broker, LogSettings, SharedBroker};
 use popsub_config::Settings;
 use popsub_protocol::CloseCode;
@@ -43,6 +43,8 @@ pub struct ScenarioServer {
     dir: Option<TempDir>,
     /// The accounts, kept across restarts.
     users: Arc<dyn UserStore>,
+    /// Signs the tokens scenarios give clients, with the key the server trusts.
+    signer: Arc<TokenSigner>,
 }
 
 /// The settings scenarios run with: the defaults, with a short QoS 1
@@ -76,11 +78,13 @@ impl ScenarioServer {
             Backend::File => Some(tempfile::tempdir().map_err(|e| e.to_string())?),
         };
         let users: Arc<dyn UserStore> = Arc::new(InMemoryUserStore::new());
+        let signer = Arc::new(TokenSigner::new()?);
         let storage = open_storage(dir.as_ref()).await?;
         let broker = new_broker(&settings, storage)?;
-        let server = with_backups(
+        let server = configured(
             Server::from_settings_with_users(broker.clone(), &settings.server, users.clone()).await,
             dir.as_ref(),
+            &signer.issuer,
         );
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -97,7 +101,37 @@ impl ScenarioServer {
             retrying,
             dir,
             users,
+            signer,
         })
+    }
+
+    /// Signs a token the way an application's backend would, for a user of
+    /// the `scenario` issuer.
+    ///
+    /// Args:
+    ///     sub: The user, as the application names them.
+    ///     secs: Seconds until the token expires.
+    ///     grants: The token's `popsub` claim, such as
+    ///         `{"subscribe": ["chat/#"], "publish": ["chat/#"]}`.
+    ///
+    /// Returns:
+    ///     The encoded token.
+    ///
+    /// Raises:
+    ///     String: When signing fails.
+    pub fn token(&self, sub: &str, secs: i64, grants: serde_json::Value) -> Result<String, String> {
+        let claims = serde_json::json!({
+            "iss": ISSUER,
+            "sub": sub,
+            "exp": chrono::Utc::now().timestamp() + secs,
+            "popsub": grants,
+        });
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+            &claims,
+            &self.signer.signing,
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// The WebSocket URL clients connect to.
@@ -153,7 +187,7 @@ impl ScenarioServer {
         self.retrying.abort();
         let placeholder = new_broker(&self.settings, Arc::new(MemoryStorage::new()))?;
         drop(std::mem::replace(&mut self.broker, placeholder));
-        self.server = with_backups(
+        self.server = configured(
             Server::from_settings_with_users(
                 self.broker.clone(),
                 &self.settings.server,
@@ -161,6 +195,7 @@ impl ScenarioServer {
             )
             .await,
             self.dir.as_ref(),
+            &self.signer.issuer,
         );
         let mut storage = None;
         for _ in 0..500 {
@@ -175,7 +210,7 @@ impl ScenarioServer {
         let storage = storage.ok_or("the storage was still locked after five seconds")?;
         self.broker = new_broker(&self.settings, storage)?;
         self.retrying = tokio::spawn(self.broker.clone().run_retry_loop());
-        self.server = with_backups(
+        self.server = configured(
             Server::from_settings_with_users(
                 self.broker.clone(),
                 &self.settings.server,
@@ -183,6 +218,7 @@ impl ScenarioServer {
             )
             .await,
             self.dir.as_ref(),
+            &self.signer.issuer,
         );
         self.resume().await
     }
@@ -315,19 +351,53 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Points a server's backups into its temporary directory, so a scenario
-/// never writes into the working directory. The memory backend refuses
-/// backups before writing anything, so it needs no directory.
+/// Configures a scenario server: backups go into its temporary directory,
+/// so a scenario never writes into the working directory (the memory
+/// backend refuses backups before writing anything, so it needs none), and
+/// tokens the scenario signs are accepted, living at most ten minutes.
 ///
 /// Args:
 ///     server: The server.
 ///     dir: The storage directory, for the file backend.
+///     issuer: The scenario's token issuer.
 ///
 /// Returns:
-///     The server, writing backups to `backups` in `dir` when there is one.
-fn with_backups(server: Server, dir: Option<&TempDir>) -> Server {
+///     The configured server.
+fn configured(server: Server, dir: Option<&TempDir>, issuer: &Issuer) -> Server {
+    let server = server.with_issuers(vec![issuer.clone()], 600);
     match dir {
         Some(dir) => server.with_backup_dir(dir.path().join("backups")),
         None => server,
+    }
+}
+
+/// The name of the issuer every scenario server accepts tokens from.
+pub const ISSUER: &str = "scenario";
+
+/// An application backend's Ed25519 key pair, for signing the tokens a
+/// scenario hands to a client.
+pub struct TokenSigner {
+    /// The private key.
+    signing: jsonwebtoken::EncodingKey,
+    /// The issuer the server is configured with.
+    issuer: Issuer,
+}
+
+impl TokenSigner {
+    /// Generates a key pair for the `scenario` issuer.
+    ///
+    /// Returns:
+    ///     The signer.
+    ///
+    /// Raises:
+    ///     String: When the key can't be generated or loaded.
+    fn new() -> Result<Self, String> {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).map_err(|e| e.to_string())?;
+        Ok(Self {
+            signing: jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes())
+                .map_err(|e| e.to_string())?,
+            issuer: Issuer::from_pem(ISSUER, "EdDSA", pair.public_key_pem().as_bytes())
+                .map_err(|e| e.to_string())?,
+        })
     }
 }

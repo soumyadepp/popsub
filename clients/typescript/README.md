@@ -151,16 +151,16 @@ Every failure is a `PopSubError` with `kind` (`server`, `closed`, `timeout`, `co
 
 ### Configuration
 
-| Field                | Default                                               | Meaning                                                                                                 |
-| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `url`                | required                                              | `ws://` or `wss://`                                                                                     |
-| `credentials`        | required                                              | `{ username, password }`, or `{ token }` (a token can't be refreshed; the client stops when it expires) |
-| `sessionId`          | `null`                                                | A durable session, 1 to 128 characters                                                                  |
-| `cleanStart`         | `false`                                               | Discard the session's stored subscriptions, on the first connection only                                |
-| `ackMode`            | `"auto"`                                              | `"auto"` or `"manual"`                                                                                  |
-| `reconnect`          | `{ initialMs: 250, maxMs: 30000, maxAttempts: null }` | Each wait is random between zero and a ceiling that doubles from `initialMs` up to `maxMs`              |
-| `requestTimeoutMs`   | `30000`                                               | Limit for connect, subscribe, unsubscribe, confirmed publishes and admin calls                          |
-| `subscriptionBuffer` | `1024`                                                | Messages buffered per subscription before the client holds back (below)                                 |
+| Field                | Default                                               | Meaning                                                                                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                | required                                              | `ws://` or `wss://`                                                                                                                                                                                                                                        |
+| `credentials`        | required                                              | `{ username, password }`, `{ token }` (a token can't be refreshed; the client stops when it expires), or `{ tokenProvider }`, an async function returning a fresh token, called on every connection and when the server warns the token is about to expire |
+| `sessionId`          | `null`                                                | A durable session, 1 to 128 characters                                                                                                                                                                                                                     |
+| `cleanStart`         | `false`                                               | Discard the session's stored subscriptions, on the first connection only                                                                                                                                                                                   |
+| `ackMode`            | `"auto"`                                              | `"auto"` or `"manual"`                                                                                                                                                                                                                                     |
+| `reconnect`          | `{ initialMs: 250, maxMs: 30000, maxAttempts: null }` | Each wait is random between zero and a ceiling that doubles from `initialMs` up to `maxMs`                                                                                                                                                                 |
+| `requestTimeoutMs`   | `30000`                                               | Limit for connect, subscribe, unsubscribe, confirmed publishes and admin calls                                                                                                                                                                             |
+| `subscriptionBuffer` | `1024`                                                | Messages buffered per subscription before the client holds back (below)                                                                                                                                                                                    |
 
 ## How it differs from the Rust client
 

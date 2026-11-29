@@ -4,7 +4,7 @@ The scenario suite every PopSub client library must pass. `popsub-scenarios --dr
 
 ## Files
 
-- `src/server.rs`: `ScenarioServer`. `start(Backend)` on a free port; `pause` (stop accepting, close every connection with `going_away`, keep the broker), `resume`, `restart` (a new broker over the reopened storage; accounts kept), `publish` from the server side, `last_seq`. Runs the broker's retry loop and stops it on restart and drop, since it holds the storage lock.
+- `src/server.rs`: `ScenarioServer`. `start(Backend)` on a free port; `pause` (stop accepting, close every connection with `going_away`, keep the broker), `resume`, `restart` (a new broker over the reopened storage; accounts kept), `publish` from the server side, `last_seq`, and `token`, which signs a token with the server's own `scenario` issuer key (every scenario server accepts it, living at most ten minutes). `driver::token_connect_args` connects a client with a token provider handing those tokens out in order. Runs the broker's retry loop and stops it on restart and drop, since it holds the storage lock.
 - `src/driver.rs`: `Driver`, one driver process: `send`, `ok`, `fails`, `event` (waits for a matching event, discarding others), `messages` (collects one topic's seqs). `connect_args` builds `connect` with fast reconnects.
 - `src/scenarios.rs`: `SCENARIOS`, the list, and one function per scenario.
 - `src/lib.rs`: `run`, one scenario at a time with a 60 second limit each.

@@ -33,6 +33,7 @@ export type {
   ClientConfig,
   Credentials,
   PasswordCredentials,
+  ProviderCredentials,
   ReconnectPolicy,
   TokenCredentials,
 } from "./config.js";

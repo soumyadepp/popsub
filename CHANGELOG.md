@@ -10,12 +10,15 @@ Each release lists what changed for people running the server and people using a
 
 ### Server
 
+- Tokens from your app's backend. List an issuer in `[[server.issuers]]` with its public key (`EdDSA`, `ES256` or `RS256`), and `auth` accepts tokens it signs. The user is `<issuer>:<sub>`, may use only the topics the token's `popsub` claim grants, and is never an admin. A token living longer than `server.max_token_secs` (an hour by default) is refused, since it can't be revoked. A fresh token on the same connection replaces the grants.
 - A topic now belongs to the account whose publish created it, kept in the topic's `head.json`, and `limits.max_topics_per_user` caps how many one account creates. With each topic's retention limits, this bounds the disk one account can take.
 - Back up a running server with `popsub backup`, or the new `backup` admin request. It copies every topic, the sessions and `users.json` into a new folder under `storage.backup_path` (default `pubsub_backups`; `/backups` in the container image) while publishing carries on. `BACKUP.json` is written last, so a folder without it is unfinished. Restoring is copying the folder back to `storage.path` with the server stopped. The `memory` backend refuses with the new error code `backup_unsupported`, and a name already used gets `backup_exists`.
 - Every release is now tested against data written by each earlier one: a newer release opens an older release's data, and an older release can't be assumed to read a newer one's. `make upgrade-fixture` adds a release's data to the test when it is cut.
 
 ### Client libraries
 
+- The TypeScript, Python and Go clients take a token provider too: `{ tokenProvider }`, `ProviderCredentials(fetch)` and `ProviderCredentials(fetch)` in Go, called the same way as the Rust client's.
+- The Rust client signs in with tokens your backend issues: `Credentials::provider` takes an async function that returns a fresh token. The client calls it on every connection, and when the server warns the token is about to expire, and reconnects after a `token_expired` close instead of stopping.
 - The TypeScript, Python and Go clients know the `topic_limit_reached` error code.
 - `admin.backup()` (`Backup` in Go) in the Rust, TypeScript, Python and Go clients. Each knows the two new error codes.
 

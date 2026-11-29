@@ -39,6 +39,7 @@ The WebSocket edge. Accepts connections, speaks the protocol defined in `popsub_
 - Connections are accepted with `websocket_config`, which sets a 16 KiB read buffer (`READ_BUFFER_BYTES`; the library's 128 KiB default cost 1.5 GiB per 10,000 idle connections) and caps a frame at twice the payload limit plus `FRAME_OVERHEAD_BYTES`; a larger frame closes the connection with `MessageTooBig`.
 - `auth` looks the token's user up in the store and refuses a disabled or deleted account with `auth_failed`, closing with `AccountDisabled`.
 - A repeat `auth` on an authenticated connection only refreshes the token (`refresh_token`), and only for the same user.
+- `authenticate` tries PopSub's own token, then `AuthService::verify_issued`; an issuer's token goes to `authenticate_issued`, which keeps its grants (`register_issued`) and, on a refresh whose grants changed, ends the subscriptions they no longer allow (`end_disallowed_subscriptions`). Both paths finish in `attach`. Issuers come from `Server::with_issuers`; the prune task also forgets expired issued grants.
 - Token expiry is enforced per connection from the token's `exp`, with no leeway; `auth_expiring` goes out `AUTH_EXPIRY_WARNING` before.
 
 ## Gotchas

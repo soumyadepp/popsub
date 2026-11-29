@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import enum
 import ssl
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TypeAlias
 
@@ -50,8 +51,24 @@ class TokenCredentials:
     token: str = field(repr=False)
 
 
-Credentials: TypeAlias = PasswordCredentials | TokenCredentials
-"""Either kind of credentials."""
+@dataclass(frozen=True)
+class ProviderCredentials:
+    """A function that fetches a fresh token, such as from your backend.
+
+    Your backend signs short-lived tokens for its signed-in users. The client
+    calls the function on every connection, when the server warns the token
+    is about to expire, and to reconnect after it did expire. An exception
+    from it is retried like a failed connection.
+
+    Attributes:
+        token_provider: Returns a fresh token.
+    """
+
+    token_provider: Callable[[], Awaitable[str]] = field(repr=False)
+
+
+Credentials: TypeAlias = PasswordCredentials | TokenCredentials | ProviderCredentials
+"""Any kind of credentials."""
 
 
 class AckMode(str, enum.Enum):
@@ -146,8 +163,8 @@ class ClientConfig:
         """
         if not (self.url.startswith("ws://") or self.url.startswith("wss://")):
             raise ConfigError(f"the URL must start with ws:// or wss://: {self.url!r}")
-        if not isinstance(self.credentials, (PasswordCredentials, TokenCredentials)):
-            raise ConfigError("credentials must be PasswordCredentials or TokenCredentials")
+        if not isinstance(self.credentials, (PasswordCredentials, TokenCredentials, ProviderCredentials)):
+            raise ConfigError("credentials must be PasswordCredentials, TokenCredentials or ProviderCredentials")
         if self.session_id is not None:
             if not 1 <= len(self.session_id) <= MAX_SESSION_ID_CHARS:
                 raise ConfigError(f"session_id must be 1 to {MAX_SESSION_ID_CHARS} characters")

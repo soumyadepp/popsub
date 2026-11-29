@@ -651,3 +651,170 @@ async fn file_store_backs_up_its_accounts() {
     assert!(!memory.backup(&empty).await.expect("backup"));
     assert!(std::fs::read_dir(&empty).expect("list").next().is_none());
 }
+
+/// An Ed25519 key pair for signing issuer tokens in tests.
+struct TestIssuer {
+    /// The private key, for signing.
+    signing: jsonwebtoken::EncodingKey,
+    /// The public key in PEM form, for `Issuer::from_pem`.
+    public_pem: String,
+}
+
+impl TestIssuer {
+    /// Generates a new key pair.
+    ///
+    /// Returns:
+    ///     The key pair.
+    fn new() -> Self {
+        let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("generate a key");
+        Self {
+            signing: jsonwebtoken::EncodingKey::from_ed_pem(pair.serialize_pem().as_bytes())
+                .expect("signing key"),
+            public_pem: pair.public_key_pem(),
+        }
+    }
+
+    /// Builds the `Issuer` PopSub would be configured with.
+    ///
+    /// Args:
+    ///     name: The issuer's name.
+    ///
+    /// Returns:
+    ///     The issuer.
+    fn issuer(&self, name: &str) -> crate::Issuer {
+        crate::Issuer::from_pem(name, "EdDSA", self.public_pem.as_bytes()).expect("issuer")
+    }
+
+    /// Signs claims as this issuer's backend would.
+    ///
+    /// Args:
+    ///     claims: The token's claims.
+    ///
+    /// Returns:
+    ///     The encoded token.
+    fn sign(&self, claims: serde_json::Value) -> String {
+        jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA),
+            &claims,
+            &self.signing,
+        )
+        .expect("sign")
+    }
+}
+
+/// The current time in seconds since the Unix epoch, for token expiries.
+///
+/// Returns:
+///     The time.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Checks that an issuer's token gives `<issuer>:<sub>` with its grants
+/// merged per pattern, that the grants only apply once registered, and that
+/// the user is never an admin.
+#[tokio::test]
+async fn an_issued_token_grants_what_it_names() {
+    let keys = TestIssuer::new();
+    let auth = AuthService::new(AuthConfig::default()).await;
+    auth.set_issuers(vec![keys.issuer("myapp")], 3600);
+    let token = keys.sign(serde_json::json!({
+        "iss": "myapp", "sub": "user-42", "exp": now() + 600,
+        "popsub": {"subscribe": ["chat/#", "inbox/user-42"], "publish": ["chat/#"]}
+    }));
+    let identity = auth.verify_issued(&token).expect("verify");
+    assert_eq!(identity.username, "myapp:user-42");
+    assert_eq!(identity.permissions.len(), 2);
+    assert!(!auth.can_subscribe("myapp:user-42", "chat/room").await);
+    assert!(auth.register_issued(&identity));
+    assert!(auth.can_subscribe("myapp:user-42", "chat/room").await);
+    assert!(auth.can_publish("myapp:user-42", "chat/room").await);
+    assert!(auth.can_subscribe("myapp:user-42", "inbox/user-42").await);
+    assert!(!auth.can_publish("myapp:user-42", "inbox/user-42").await);
+    assert!(!auth.can_subscribe("myapp:user-42", "inbox/user-7").await);
+    assert!(
+        auth.get_user("myapp:user-42")
+            .await
+            .expect("lookup")
+            .is_none()
+    );
+}
+
+/// Checks that issuer tokens are refused when signed by another key, naming
+/// another issuer, expired, living longer than the maximum, or carrying an
+/// invalid subject or pattern, and that nothing is accepted with no issuers.
+#[tokio::test]
+async fn issued_tokens_are_refused_when_anything_is_off() {
+    let keys = TestIssuer::new();
+    let other = TestIssuer::new();
+    let auth = AuthService::new(AuthConfig::default()).await;
+    let good = serde_json::json!({"iss": "myapp", "sub": "u", "exp": now() + 600});
+    assert!(matches!(
+        auth.verify_issued(&keys.sign(good.clone())),
+        Err(AuthError::InvalidToken)
+    ));
+    auth.set_issuers(vec![keys.issuer("myapp")], 3600);
+    assert!(auth.verify_issued(&keys.sign(good.clone())).is_ok());
+    assert!(auth.verify_issued(&other.sign(good)).is_err());
+    let cases = [
+        serde_json::json!({"iss": "elsewhere", "sub": "u", "exp": now() + 600}),
+        serde_json::json!({"iss": "myapp", "sub": "u", "exp": now() - 1}),
+        serde_json::json!({"iss": "myapp", "sub": "u", "exp": now() + 7200}),
+        serde_json::json!({"iss": "myapp", "sub": "", "exp": now() + 600}),
+        serde_json::json!({"iss": "myapp", "sub": "a\nb", "exp": now() + 600}),
+        serde_json::json!({"iss": "myapp", "exp": now() + 600}),
+        serde_json::json!({"iss": "myapp", "sub": "u", "exp": now() + 600, "popsub": {"publish": ["a/#/b"]}}),
+        serde_json::json!({"iss": "myapp", "sub": "u", "exp": now() + 600, "popsub": {"subscribe": vec!["t"; 101]}}),
+    ];
+    for claims in cases {
+        assert!(
+            auth.verify_issued(&keys.sign(claims.clone())).is_err(),
+            "{claims}"
+        );
+    }
+}
+
+/// Checks that registering changed grants changes `users_revision`, the same
+/// grants again don't, and expired grants stop applying and are pruned.
+#[tokio::test]
+async fn issued_grants_change_the_revision_and_expire() {
+    let auth = AuthService::new(AuthConfig::default()).await;
+    let before = auth.users_revision();
+    let identity = crate::IssuedIdentity {
+        username: "myapp:u".to_string(),
+        exp: (now() + 600) as usize,
+        permissions: vec![TopicPermission::full_access("t")],
+    };
+    assert!(auth.register_issued(&identity));
+    let after = auth.users_revision();
+    assert_ne!(before, after);
+    assert!(!auth.register_issued(&identity));
+    assert_eq!(auth.users_revision(), after);
+    let expired = crate::IssuedIdentity {
+        username: "myapp:old".to_string(),
+        exp: (now() - 1) as usize,
+        permissions: vec![TopicPermission::full_access("t")],
+    };
+    auth.register_issued(&expired);
+    assert!(!auth.can_publish("myapp:old", "t").await);
+    assert_eq!(auth.prune_issued(), 1);
+    assert!(auth.can_publish("myapp:u", "t").await);
+}
+
+/// Checks that an issuer with a bad name, an unknown algorithm or a key that
+/// doesn't match its algorithm is refused at startup.
+#[test]
+fn issuers_with_bad_settings_are_refused() {
+    let keys = TestIssuer::new();
+    let pem = keys.public_pem.as_bytes();
+    assert!(crate::Issuer::from_pem("my app", "EdDSA", pem).is_err());
+    assert!(crate::Issuer::from_pem("myapp", "HS256", pem).is_err());
+    assert!(crate::Issuer::from_pem("myapp", "RS256", pem).is_err());
+    assert!(crate::Issuer::from_pem("myapp", "EdDSA", b"not a key").is_err());
+    assert_eq!(
+        crate::Issuer::from_pem("myapp", "EdDSA", pem)
+            .expect("issuer")
+            .name(),
+        "myapp"
+    );
+}

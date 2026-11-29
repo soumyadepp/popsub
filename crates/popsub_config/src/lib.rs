@@ -15,8 +15,8 @@ use std::path::Path;
 use config::{Config, ConfigError, Environment, File};
 
 pub use settings::{
-    BrokerSettings, LimitSettings, RetentionSettings, ServerSettings, Settings, StorageBackend,
-    StorageSettings, TelemetrySettings, TopicRetentionSettings,
+    BrokerSettings, IssuerSettings, LimitSettings, RetentionSettings, ServerSettings, Settings,
+    StorageBackend, StorageSettings, TelemetrySettings, TopicRetentionSettings,
 };
 
 /// Where `load_config` looks for the config file, relative to the working

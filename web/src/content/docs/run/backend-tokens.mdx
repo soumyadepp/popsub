@@ -1,0 +1,92 @@
+---
+title: Tokens from your backend
+description: Let your app's backend sign PopSub tokens for its own signed-in users, so they never need a PopSub password, and renew them without dropping the connection.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+<p class="lede">
+  Your backend already knows who's signed in. It signs a short-lived token saying what that user
+  may use, and PopSub checks it with your public key.
+</p>
+
+## 1. Make a key pair
+
+```bash
+openssl genpkey -algorithm ed25519 -out myapp.key
+openssl pkey -in myapp.key -pubout -out myapp.pub.pem
+```
+
+<Aside type="caution" title="macOS">
+  The `openssl` that ships with macOS can't make Ed25519 keys. Run `brew install openssl` and use
+  that one.
+</Aside>
+
+Keep `myapp.key` on your backend only. PopSub gets the public half.
+
+## 2. Tell PopSub about it
+
+In the config file:
+
+```toml
+[[server.issuers]]
+name = "myapp"
+algorithm = "EdDSA"            # or ES256, RS256
+public_key = "/etc/popsub/myapp.pub.pem"
+```
+
+## 3. Sign a token per user
+
+`popsub` lists the topic patterns the user may subscribe and publish to.
+
+```js
+import { SignJWT, importPKCS8 } from "jose";
+
+const key = await importPKCS8(privateKeyPem, "EdDSA");
+const token = await new SignJWT({ popsub: { subscribe: ["chat/#", `inbox/${user.id}`], publish: ["chat/#"] } })
+  .setProtectedHeader({ alg: "EdDSA" })
+  .setIssuer("myapp")
+  .setSubject(user.id)
+  .setExpirationTime("15m")
+  .sign(key);
+```
+
+```python
+import time
+import jwt  # pip install "pyjwt[crypto]"
+
+token = jwt.encode(
+    {"iss": "myapp", "sub": user_id, "exp": int(time.time()) + 15 * 60,
+     "popsub": {"subscribe": ["chat/#", f"inbox/{user_id}"], "publish": ["chat/#"]}},
+    private_key_pem,
+    algorithm="EdDSA",
+)
+```
+
+## 4. Give the client a token provider
+
+The client calls it to connect, to reconnect, and when PopSub warns the token is about to expire.
+The connection stays up through the renewal.
+
+```ts
+const client = await Client.connect({
+  url: "wss://popsub.example.com",
+  credentials: { tokenProvider: () => fetch("/api/popsub-token").then((r) => r.text()) },
+});
+```
+
+| Library | Credentials |
+|---|---|
+| TypeScript | `{ tokenProvider }` |
+| Python | `ProviderCredentials(fetch)` |
+| Go | `popsub.ProviderCredentials(fetch)` |
+| Rust | `Credentials::provider(fetch)` |
+
+## What PopSub does with it
+
+- The user is `myapp:<sub>`. Its permissions come only from the token. It's never an admin.
+- A token can't be revoked before it expires, so one that lives longer than
+  `server.max_token_secs` (an hour by default) is refused. Keep them short.
+- A fresh token on the same connection replaces the grants, and ends subscriptions the new ones
+  don't allow.
+- Keys are read from files at startup. Fetching them from a JWKS URL isn't supported yet.

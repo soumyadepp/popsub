@@ -27,6 +27,8 @@ tracing = "0.1"
 uuid = { version = "1.8", features = ["v4"] }
 
 [dev-dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jsonwebtoken = "9"
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 popsub_broker = { path = "../popsub_broker" }
 popsub_config = { path = "../popsub_config" }

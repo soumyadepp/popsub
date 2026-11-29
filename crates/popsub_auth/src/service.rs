@@ -4,13 +4,20 @@
 //! `UserStore` and `PermissionChecker` to log users in, manage accounts and
 //! answer topic access questions. `UserBuilder` is a shorthand for adding users
 //! with a role assembled from topic grants.
+//!
+//! Users whose tokens an application's backend signed (see `issuer`) have no
+//! account. Their grants are kept in memory from their token, by username,
+//! until it expires, and the permission checks read them from there.
 
 use popsub_utils::pii::pii;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use tracing::{info, warn};
 
 use crate::error::{AuthError, Result};
+use crate::issuer::{IssuedIdentity, Issuer};
 use crate::jwt::{Claims, JwtService};
 use crate::permission::{PermissionChecker, TopicPermission};
 use crate::store::{InMemoryUserStore, UserStore, hash_password, verify_password};
@@ -245,6 +252,46 @@ pub struct AuthService {
     /// users directly, for example to disable one.
     pub user_store: Arc<dyn UserStore>,
     config: AuthConfig,
+    /// The backends whose tokens are accepted, and the longest such a
+    /// token may live. Set once at startup with `set_issuers`.
+    issuers: RwLock<IssuerSet>,
+    /// The grants of every user signed in with an issuer's token, by
+    /// username, until that token expires.
+    issued: RwLock<HashMap<String, IssuedIdentity>>,
+    /// Counts changes to `issued` grants, folded into `users_revision`.
+    issued_revision: AtomicU64,
+}
+
+/// The issuers an `AuthService` accepts tokens from.
+#[derive(Debug)]
+struct IssuerSet {
+    /// The issuers, tried in order.
+    issuers: Vec<Issuer>,
+    /// The longest an issuer's token may still have to live, in seconds.
+    max_lifetime_secs: u64,
+}
+
+/// The longest an issuer's token may live unless `set_issuers` says
+/// otherwise, in seconds: one hour.
+pub const DEFAULT_MAX_TOKEN_SECS: u64 = 3600;
+
+/// Whether a username belongs to a user signed in with an issuer's token.
+///
+/// Args:
+///     username: The username.
+///
+/// Returns:
+///     True for `<issuer>:<sub>`, which no local account can be called.
+pub fn is_issued_username(username: &str) -> bool {
+    username.contains(':')
+}
+
+/// The current time in seconds since the Unix epoch.
+///
+/// Returns:
+///     The time, or 0 before the epoch.
+fn now_secs() -> usize {
+    chrono::Utc::now().timestamp().max(0) as usize
 }
 
 impl std::fmt::Debug for AuthService {
@@ -297,6 +344,12 @@ impl AuthService {
             jwt_service: JwtService::new(&config.jwt_secret, config.jwt_expiration_hours),
             user_store: store,
             config,
+            issuers: RwLock::new(IssuerSet {
+                issuers: Vec::new(),
+                max_lifetime_secs: DEFAULT_MAX_TOKEN_SECS,
+            }),
+            issued: RwLock::new(HashMap::new()),
+            issued_revision: AtomicU64::new(0),
         };
         service.ensure_admin().await;
         service
@@ -659,7 +712,9 @@ impl AuthService {
         }
     }
 
-    /// The user store's revision, which is different after any account changes.
+    /// A number that is different after any account changes, or any issued
+    /// user's grants change: the user store's revision plus the count of
+    /// grant changes.
     ///
     /// A connection that has just been allowed to publish to a topic can
     /// keep that answer while the revision stays the same, instead of
@@ -669,7 +724,95 @@ impl AuthService {
     ///     The revision, or `None` when the store can't tell that accounts
     ///     changed, in which case nothing may be remembered.
     pub fn users_revision(&self) -> Option<u64> {
-        self.user_store.revision()
+        self.user_store
+            .revision()
+            .map(|revision| revision.wrapping_add(self.issued_revision.load(Ordering::Acquire)))
+    }
+
+    /// Sets the backends whose tokens are accepted. Call it at startup.
+    ///
+    /// Args:
+    ///     issuers: The issuers, tried in order.
+    ///     max_lifetime_secs: The longest an issuer's token may still have
+    ///         to live when it is used, in seconds.
+    pub fn set_issuers(&self, issuers: Vec<Issuer>, max_lifetime_secs: u64) {
+        *self.issuers.write().unwrap_or_else(PoisonError::into_inner) = IssuerSet {
+            issuers,
+            max_lifetime_secs,
+        };
+    }
+
+    /// Checks a token signed by one of the configured issuers.
+    ///
+    /// Args:
+    ///     token: The encoded token.
+    ///
+    /// Returns:
+    ///     The user and what their token grants.
+    ///
+    /// Raises:
+    ///     AuthError::InvalidToken: When no issuer is configured, the token
+    ///         lives too long, or its `sub` or grants aren't valid.
+    ///     AuthError::TokenExpired: When it has expired.
+    ///     AuthError::JwtError: When no issuer's key and name match it.
+    pub fn verify_issued(&self, token: &str) -> Result<IssuedIdentity> {
+        let set = self.issuers.read().unwrap_or_else(PoisonError::into_inner);
+        let mut last = AuthError::InvalidToken;
+        for issuer in &set.issuers {
+            match issuer.verify(token, set.max_lifetime_secs) {
+                Ok(identity) => return Ok(identity),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Keeps an issued user's grants until their token expires, replacing
+    /// what an earlier token of theirs granted.
+    ///
+    /// Args:
+    ///     identity: The user, their grants and their token's expiry.
+    ///
+    /// Returns:
+    ///     True when the grants differ from what the user had, so callers can
+    ///     end subscriptions the new grants no longer allow.
+    pub fn register_issued(&self, identity: &IssuedIdentity) -> bool {
+        let mut issued = self.issued.write().unwrap_or_else(PoisonError::into_inner);
+        let changed = issued
+            .get(&identity.username)
+            .is_none_or(|known| known.permissions != identity.permissions);
+        issued.insert(identity.username.clone(), identity.clone());
+        if changed {
+            self.issued_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        changed
+    }
+
+    /// Forgets the grants of issued users whose tokens have expired.
+    ///
+    /// Returns:
+    ///     How many were forgotten.
+    pub fn prune_issued(&self) -> usize {
+        let now = now_secs();
+        let mut issued = self.issued.write().unwrap_or_else(PoisonError::into_inner);
+        let before = issued.len();
+        issued.retain(|_, identity| identity.exp > now);
+        before - issued.len()
+    }
+
+    /// The grants of an issued user whose token hasn't expired.
+    ///
+    /// Args:
+    ///     username: The issued user's username.
+    ///
+    /// Returns:
+    ///     The grants, or `None` when the user has no live token.
+    fn issued_permissions(&self, username: &str) -> Option<Vec<TopicPermission>> {
+        let issued = self.issued.read().unwrap_or_else(PoisonError::into_inner);
+        issued
+            .get(username)
+            .filter(|identity| identity.exp > now_secs())
+            .map(|identity| identity.permissions.clone())
     }
 
     /// Writes the accounts into a backup directory through the user store.
@@ -687,7 +830,8 @@ impl AuthService {
         self.user_store.backup(dir).await
     }
 
-    /// Decides whether a user may subscribe to a topic, using the role in the store.
+    /// Decides whether a user may subscribe to a topic, using the role in the
+    /// store, or for an issued user the grants of their live token.
     ///
     /// Unknown users and store errors both count as a refusal.
     ///
@@ -698,13 +842,19 @@ impl AuthService {
     /// Returns:
     ///     `true` when the user exists, is enabled and its role allows subscribing.
     pub async fn can_subscribe(&self, username: &str, topic: &str) -> bool {
+        if is_issued_username(username) {
+            return self
+                .issued_permissions(username)
+                .is_some_and(|granted| PermissionChecker::can_subscribe(&granted, topic));
+        }
         match self.user_store.get_user(username).await {
             Ok(Some(user)) => self.check_subscribe_permission(&user, topic),
             _ => false,
         }
     }
 
-    /// Decides whether a user may publish to a topic, using the role in the store.
+    /// Decides whether a user may publish to a topic, using the role in the
+    /// store, or for an issued user the grants of their live token.
     ///
     /// Unknown users and store errors both count as a refusal.
     ///
@@ -715,6 +865,11 @@ impl AuthService {
     /// Returns:
     ///     `true` when the user exists, is enabled and its role allows publishing.
     pub async fn can_publish(&self, username: &str, topic: &str) -> bool {
+        if is_issued_username(username) {
+            return self
+                .issued_permissions(username)
+                .is_some_and(|granted| PermissionChecker::can_publish(&granted, topic));
+        }
         match self.user_store.get_user(username).await {
             Ok(Some(user)) => self.check_publish_permission(&user, topic),
             _ => false,
