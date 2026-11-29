@@ -11,7 +11,9 @@
 //!   gap: a subscription is only sent the exact `seq` it expects next, and
 //!   whatever it misses while it is behind is read back from the log.
 //! - The broker lock is only taken for short, non-blocking work, never
-//!   while waiting on storage.
+//!   while waiting on storage. Delivery and catch-up take it shared and
+//!   lock only this writer's topic, so writers for different topics don't
+//!   wait for each other.
 //!
 //! Replay on subscribe, catch-up after an ACK, and catch-up after a slow
 //! client's outgoing queue drains are the same operation: read the log from
@@ -56,7 +58,8 @@ const PUBLISH_BATCH: usize = 256;
 const PUBLISH_BATCH_BYTES: usize = 256 * 1024;
 
 /// How long a writer delivers under one hold of the broker lock before it
-/// lets go, so other topics get a turn.
+/// lets go, so an acknowledgement for the same topic, or a change that needs
+/// the exclusive lock, gets a turn.
 const LOCK_HOLD: std::time::Duration = std::time::Duration::from_micros(50);
 
 /// Roughly what a `message` frame adds to a record's own size: the JSON
@@ -292,10 +295,11 @@ impl TopicWriter {
     /// `PUBLISH_BATCH`, so a busy topic stores many records with one write.
     /// The `message` frames are built before the broker lock is taken. Under
     /// the lock each subscriber is given the whole batch in a row
-    /// (`Broker::deliver_batch`), for at most about `LOCK_HOLD` at a time: a
-    /// topic with few subscribers delivers a batch in one hold, and a large
-    /// fan-out gives the lock to any waiting thread every few subscribers,
-    /// so it can't keep other topics waiting for a batch.
+    /// (`Broker::deliver_batch`), for at most about `LOCK_HOLD` at a time,
+    /// under the shared broker lock and this topic's own lock. Other topics
+    /// deliver at the same time. A large fan-out gives the lock to any
+    /// waiting thread every few subscribers, so an acknowledgement for this
+    /// topic, or a new connection registering, isn't kept waiting for a batch.
     /// Records keep their order, and each publisher gets its own result.
     ///
     /// A duplicate (same publisher and message id, still retained) is
@@ -364,7 +368,7 @@ impl TopicWriter {
             let now_ms = chrono::Utc::now().timestamp_millis();
             let mut frames: Vec<Option<WsMessage>> = if self
                 .broker
-                .with(|broker| broker.has_subscribers(&self.topic))
+                .read(|broker| broker.has_subscribers(&self.topic))
             {
                 fresh.iter().map(delivery_ws).collect()
             } else {
@@ -372,7 +376,7 @@ impl TopicWriter {
             };
             let mut outcome = DeliverOutcome::default();
             let mut progress = DeliverProgress::default();
-            while !self.broker.with_fair(|broker| {
+            while !self.broker.read_fair(|broker| {
                 broker.deliver_batch(
                     &self.topic,
                     &fresh,
@@ -456,7 +460,7 @@ impl TopicWriter {
         };
         let Some(session) = self
             .broker
-            .with(|broker| broker.clients.get(client_id).map(|c| c.session.clone()))
+            .read(|broker| broker.clients.get(client_id).map(|c| c.session.clone()))
         else {
             return Ok(outcome);
         };
@@ -532,7 +536,7 @@ impl TopicWriter {
         self.last_seq = Some(bounds.last_seq);
         let Some(group_id) = self
             .broker
-            .with(|broker| broker.group_id_for(client_id, group))
+            .read(|broker| broker.group_id_for(client_id, group))
         else {
             return Ok(SubscribeOutcome {
                 replay_from: bounds.last_seq + 1,
@@ -544,7 +548,7 @@ impl TopicWriter {
         };
         let live = self
             .broker
-            .with(|broker| broker.subscriber_next_seq(&self.topic, &group_id));
+            .read(|broker| broker.subscriber_next_seq(&self.topic, &group_id));
         let (start, truncated) = match live {
             Some(next) => (next, false),
             None => {
@@ -618,7 +622,7 @@ impl TopicWriter {
     fn catch_up_when_ready(&self, client_id: String) {
         let Some(outbox) = self
             .broker
-            .with(|broker| broker.subscriber_outbox(&self.topic, &client_id))
+            .read(|broker| broker.subscriber_outbox(&self.topic, &client_id))
         else {
             return;
         };
@@ -651,19 +655,19 @@ impl TopicWriter {
     ///     StorageError::Corrupt: When a stored record fails its checks.
     async fn catch_up(&mut self, client_id: &str) -> StorageResult<u64> {
         self.broker
-            .with(|broker| broker.room_restored(&self.topic, client_id));
+            .read(|broker| broker.room_restored(&self.topic, client_id));
         let last_seq = self.last_seq().await?;
         let mut sent_total = 0;
         while let Some(next) = self
             .broker
-            .with(|broker| broker.wants(&self.topic, client_id))
+            .read(|broker| broker.wants(&self.topic, client_id))
         {
             if next > last_seq {
                 break;
             }
             let room = self
                 .broker
-                .with(|broker| broker.subscriber_outbox(&self.topic, client_id))
+                .read(|broker| broker.subscriber_outbox(&self.topic, client_id))
                 .map_or(0, |outbox| outbox.room_bytes() as u64);
             let fits = match self.frame_bytes {
                 0 => REPLAY_PAGE,
@@ -678,7 +682,7 @@ impl TopicWriter {
             }
             let first_available = page.first().map_or(last_seq + 1, |r| r.seq);
             if first_available > next {
-                let update = self.broker.with(|broker| {
+                let update = self.broker.read(|broker| {
                     broker.send_to_subscriber(
                         &self.topic,
                         client_id,
@@ -697,7 +701,7 @@ impl TopicWriter {
             let now_ms = chrono::Utc::now().timestamp_millis();
             let (sent, update, backed_up) = self
                 .broker
-                .with(|broker| broker.send_records(&self.topic, client_id, &page, now_ms));
+                .read(|broker| broker.send_records(&self.topic, client_id, &page, now_ms));
             self.store_cursors(update).await;
             sent_total += sent as u64;
             if backed_up {
@@ -709,7 +713,7 @@ impl TopicWriter {
         }
         if self
             .broker
-            .with(|broker| broker.mark_awaiting_room(&self.topic, client_id, last_seq))
+            .read(|broker| broker.mark_awaiting_room(&self.topic, client_id, last_seq))
         {
             self.catch_up_when_ready(client_id.to_string());
         }

@@ -1,10 +1,11 @@
 //! `SharedBroker`, the one handle every task uses to reach the broker and
 //! the topic logs.
 //!
-//! The broker itself is a plain synchronous struct behind a mutex. Only
-//! `with` (and, inside this crate, `BrokerCell::with`) locks it, by running a
-//! closure under the lock, so no caller can hold it across an await point
-//! and the poisoning policy lives in one place.
+//! The broker itself is a plain synchronous struct behind a read-write lock.
+//! Only `with` (and, inside this crate, `BrokerCell::with`, `read` and
+//! `read_fair`) locks it, by running a closure under the lock, so no caller
+//! can hold it across an await point and the poisoning policy lives in one
+//! place.
 //!
 //! Publishing, subscribing and anything that moves a stored cursor touch
 //! storage, so they are `async`. Publishes, subscribes and catch-ups go
@@ -85,18 +86,26 @@ pub struct LogSettings {
     pub session_expiry: Duration,
 }
 
-/// The broker behind its mutex, the only way any code locks it.
+/// The broker behind its read-write lock, the only way any code locks it.
 ///
-/// The mutex is `parking_lot`'s, for two reasons. It can hand the lock
-/// straight to a waiting thread (`with_fair`), which a writer fanning out to
-/// many subscribers needs so that it doesn't keep every other topic waiting.
-/// And it has no poisoning: if a holder panics the lock is released as the
-/// panic unwinds, and the next caller carries on with the broker's state.
-/// Every broker operation leaves its maps usable, even when interrupted.
+/// `with` takes the lock exclusively, for changes to the broker's maps:
+/// clients, patterns, adding and removing subscriptions, and the retry pass.
+/// `read` takes it shared, for the work on one topic that is most of the
+/// traffic: delivery, catch-up and acknowledgements. Under `read` each topic
+/// is behind its own mutex (`engine::TopicCell`), so writers for different
+/// topics deliver at the same time instead of queueing for one lock.
+///
+/// The lock is `parking_lot`'s, for two reasons. It can hand the lock
+/// straight to a waiting thread (`read_fair`), which a writer fanning out to
+/// many subscribers needs so that a waiting `with` isn't kept waiting for a
+/// whole batch. And it has no poisoning: if a holder panics the lock is
+/// released as the panic unwinds, and the next caller carries on with the
+/// broker's state. Every broker operation leaves its maps usable, even when
+/// interrupted.
 #[derive(Clone, Debug)]
 pub(crate) struct BrokerCell(
     /// The broker and the lock that guards it.
-    Arc<parking_lot::Mutex<Broker>>,
+    Arc<parking_lot::RwLock<Broker>>,
 );
 
 impl BrokerCell {
@@ -108,7 +117,7 @@ impl BrokerCell {
     /// Returns:
     ///     The cell.
     pub(crate) fn new(broker: Broker) -> Self {
-        Self(Arc::new(parking_lot::Mutex::new(broker)))
+        Self(Arc::new(parking_lot::RwLock::new(broker)))
     }
 
     /// Runs `f` with exclusive access to the broker and returns its result.
@@ -119,35 +128,48 @@ impl BrokerCell {
     /// Returns:
     ///     Whatever `f` returns.
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut Broker) -> R) -> R {
-        let mut guard = self.0.lock();
+        let mut guard = self.0.write();
         f(&mut guard)
     }
 
-    /// Runs `f` like `with`, and hands the lock straight to a waiting thread if `f` held it long.
+    /// Runs `f` with shared access to the broker and returns its result.
     ///
-    /// An ordinary unlock lets the thread that just released the lock take it
-    /// again before a waiter wakes up. A writer delivering a batch to a large
-    /// topic would do exactly that, record after record, and other topics
-    /// would wait for the whole batch. Handing the lock over bounds their
-    /// wait to one record's fan-out.
-    ///
-    /// A hand-off costs a switch to the waiting thread, so it is only done
-    /// when `f` held the lock for at least `FAIR_AFTER`. Short holds, such as
-    /// a delivery to a handful of subscribers, unlock the ordinary way;
-    /// handing over after each of those would make busy topics queue behind
-    /// one another.
+    /// Other `read` callers run at the same time; each `Broker` method that
+    /// takes `&self` locks the one topic it works on.
     ///
     /// Args:
     ///     f: The work to do while holding the lock. It must not block.
     ///
     /// Returns:
     ///     Whatever `f` returns.
-    pub(crate) fn with_fair<R>(&self, f: impl FnOnce(&mut Broker) -> R) -> R {
-        let mut guard = self.0.lock();
+    pub(crate) fn read<R>(&self, f: impl FnOnce(&Broker) -> R) -> R {
+        let guard = self.0.read();
+        f(&guard)
+    }
+
+    /// Runs `f` like `read`, and hands the lock straight to a waiting thread if `f` held it long.
+    ///
+    /// An ordinary unlock lets the thread that just released the lock take
+    /// it again before a waiter wakes up. A writer delivering a batch to a
+    /// large topic would do exactly that, record after record, and a `with`
+    /// waiting to register a connection, or an acknowledgement waiting for
+    /// the topic, would wait for the whole batch. Handing the lock over
+    /// bounds their wait to one hold.
+    ///
+    /// A hand-off costs a switch to the waiting thread, so it is only done
+    /// when `f` held the lock for at least `FAIR_AFTER`.
+    ///
+    /// Args:
+    ///     f: The work to do while holding the lock. It must not block.
+    ///
+    /// Returns:
+    ///     Whatever `f` returns.
+    pub(crate) fn read_fair<R>(&self, f: impl FnOnce(&Broker) -> R) -> R {
+        let guard = self.0.read();
         let started = std::time::Instant::now();
-        let result = f(&mut guard);
+        let result = f(&guard);
         if started.elapsed() >= FAIR_AFTER {
-            parking_lot::MutexGuard::unlock_fair(guard);
+            parking_lot::RwLockReadGuard::unlock_fair(guard);
         }
         result
     }
@@ -303,7 +325,7 @@ impl SharedBroker {
     /// Args:
     ///     topic: The new topic.
     pub(crate) async fn join_pattern_holders(&self, topic: &str) {
-        let holders = self.with(|broker| broker.pattern_holders(topic));
+        let holders = self.broker.read(|broker| broker.pattern_holders(topic));
         for (client_id, username) in holders {
             let allowed = match self.authorizer.get() {
                 Some(authorizer) => authorizer(username, topic.to_string()).await,
@@ -415,11 +437,11 @@ impl SharedBroker {
         if bounds.last_seq == 0 {
             return Ok(None);
         }
-        let subscribers = self.with(|broker| {
+        let subscribers = self.broker.read(|broker| {
             broker
                 .topics
                 .get(topic)
-                .map_or(0, |t| t.subscribers.len() as u64)
+                .map_or(0, |t| t.lock().subscribers.len() as u64)
         });
         Ok(Some(TopicInfo {
             name: topic.to_string(),
@@ -482,7 +504,7 @@ impl SharedBroker {
     /// Returns:
     ///     Connections, topics, subscriptions and records in flight.
     pub fn stats(&self) -> BrokerStats {
-        self.with(|broker| broker.stats())
+        self.broker.read(|broker| broker.stats())
     }
 
     /// Whether appends are failing, for the server's readiness check.
@@ -501,7 +523,7 @@ impl SharedBroker {
     /// Returns:
     ///     The most unacknowledged QoS 1 records per subscription.
     pub fn max_inflight(&self) -> usize {
-        self.with(|broker| broker.max_inflight())
+        self.broker.read(|broker| broker.max_inflight())
     }
 
     /// The connection limit from the broker settings, which the transport enforces.
@@ -509,7 +531,7 @@ impl SharedBroker {
     /// Returns:
     ///     The most connections at once, or `None` for no limit.
     pub fn max_connections(&self) -> Option<usize> {
-        self.with(|broker| broker.max_connections())
+        self.broker.read(|broker| broker.max_connections())
     }
 
     /// How long a durable session outlives its last connection, for the
@@ -531,7 +553,7 @@ impl SharedBroker {
     /// Returns:
     ///     How many open connections were closed.
     pub fn close_user(&self, username: &str, code: CloseCode) -> usize {
-        self.with(|broker| {
+        self.broker.read(|broker| {
             broker
                 .clients
                 .values()
@@ -556,7 +578,7 @@ impl SharedBroker {
     /// Returns:
     ///     How many clients were open and are now closing.
     pub fn close_all(&self, code: CloseCode) -> usize {
-        self.with(|broker| {
+        self.broker.read(|broker| {
             broker
                 .clients
                 .values()
@@ -884,7 +906,7 @@ impl SharedBroker {
     /// Raises:
     ///     StorageError::Unavailable: When the subscription store can't be read.
     async fn resume_point(&self, topic: &str, client_id: &str) -> StorageResult<StartFrom> {
-        let Some(session) = self.with(|broker| broker.client_session(client_id)) else {
+        let Some(session) = self.broker.read(|broker| broker.client_session(client_id)) else {
             return Ok(StartFrom::New);
         };
         let stored = self.storage.load(&session).await?;
@@ -930,7 +952,9 @@ impl SharedBroker {
     /// Returns:
     ///     Whether the ACK was accepted.
     pub async fn ack(&self, client_id: &str, topic: &str, seq: u64) -> bool {
-        let outcome = self.with(|broker| broker.ack(client_id, topic, seq, now_ms()));
+        let outcome = self
+            .broker
+            .read(|broker| broker.ack(client_id, topic, seq, now_ms()));
         if let Some(update) = &outcome.cursor
             && let Err(e) = self
                 .storage
@@ -1242,7 +1266,7 @@ impl SharedBroker {
     /// Returns:
     ///     How many sessions were removed.
     pub async fn expire_sessions(&self, now_ms: i64, expiry: Duration) -> u64 {
-        let in_use = self.with(|broker| {
+        let in_use = self.broker.read(|broker| {
             let mut keys = broker.connected_sessions();
             keys.extend(broker.active_groups());
             keys

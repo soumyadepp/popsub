@@ -2,6 +2,12 @@
 
 Each release lists what changed for people running the server and people using a client library. Versions follow [Semantic Versioning](https://semver.org); while the version is 0.x, a minor release may change the protocol or a library's API, and the notes say so.
 
+## [Unreleased]
+
+### Server
+
+- Topics no longer wait for each other to deliver. Each topic's subscriptions have their own lock under the broker lock, so writers for different topics fan out at the same time, and acknowledgements on one topic don't wait for another topic's delivery. Connects, disconnects and subscription changes still pause every topic briefly.
+
 ## [0.4.0] - 2026-11-29
 
 What a small app needs to run PopSub in production: tokens from your own backend, a limit on the topics one account can create, live backups with tested upgrades, and a security policy with fuzzed parsers. One behaviour changes on upgrade; read "Upgrading from 0.3.0" first.
