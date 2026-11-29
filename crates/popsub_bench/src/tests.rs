@@ -1,12 +1,15 @@
 //! Unit tests for the parts of the benchmark that don't need a server: frame templates, the
-//! measurement window, CPU time parsing and the report's formatting.
+//! measurement window, CPU time parsing, the report's formatting, and reading the Centrifugo
+//! and Pusher wires.
 
 use popsub_protocol::{ClientFrame, ClientMessage, RequestId};
 
+use crate::centrifugo::publication_data;
 use crate::load::{STAMP_DIGITS, Window, stamp, stamp_of};
 use crate::mqtt::{publish_parts, push_remaining_length};
 use crate::nats::{message_length, subject};
 use crate::popsub::PublishTemplate;
+use crate::pusher::{auth, channel, event_data};
 use crate::report::thousands;
 use crate::scenario::scenarios;
 use crate::server::{parse_cputime, parse_proc_stat};
@@ -137,4 +140,44 @@ fn nats_lines_and_subjects_are_read_as_the_protocol_writes_them() {
     assert_eq!(message_length(b"MSG bench.a 1 _INBOX.x 7\r\n"), Some(7));
     assert_eq!(message_length(b"MSG bench.a 1 abc\r\n"), None);
     assert_eq!(subject("bench/one-topic/all/0"), "bench.one-topic.all.0");
+}
+
+/// Centrifugo publications yield their data, and replies and other pushes yield nothing.
+#[test]
+fn centrifugo_publications_yield_their_data() {
+    let push =
+        r#"{"push":{"channel":"bench/a","pub":{"data":"000000000000000042xxx","offset":7}}}"#;
+    assert_eq!(publication_data(push), Some(&b"000000000000000042xxx"[..]));
+    assert_eq!(publication_data(r#"{"id":5,"publish":{}}"#), None);
+    assert_eq!(
+        publication_data(r#"{"push":{"channel":"bench/a","join":{}}}"#),
+        None
+    );
+}
+
+/// Topics become private channel names without slashes.
+#[test]
+fn topics_become_private_channels() {
+    assert_eq!(
+        channel("bench/one-topic/all/0"),
+        "private-bench-one-topic-all-0"
+    );
+}
+
+/// A private channel signature matches HMAC-SHA256 computed independently.
+#[test]
+fn pusher_signatures_match_a_reference() {
+    assert_eq!(
+        auth("123.456", "private-bench-one-topic-all-0"),
+        "app-key:eb479e6785c6fc7f2f8350d3292a3c682c0328ee4d956e29dc19bcb98aaf6db5"
+    );
+}
+
+/// Client events yield their data, and other Pusher frames yield nothing.
+#[test]
+fn pusher_client_events_yield_their_data() {
+    let event =
+        r#"{"event":"client-msg","channel":"private-bench-a","data":"000000000000000042xxx"}"#;
+    assert_eq!(event_data(event), Some(&b"000000000000000042xxx"[..]));
+    assert_eq!(event_data(r#"{"event":"pusher:ping","data":{}}"#), None);
 }

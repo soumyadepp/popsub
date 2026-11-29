@@ -168,6 +168,73 @@ impl ServerProcess {
         Self::launch(binary, args, Vec::new(), port, dir).await
     }
 
+    /// Starts `centrifugo` on a free local port with a configuration written for the run.
+    ///
+    /// Clients connect without a token (insecure mode) and may publish and subscribe on any
+    /// channel, and every channel keeps up to a million publications in memory for five
+    /// minutes, so subscribers could recover what they missed.
+    ///
+    /// Args:
+    ///     binary: Path to the `centrifugo` executable.
+    ///
+    /// Returns:
+    ///     The running server.
+    ///
+    /// Raises:
+    ///     String: When the configuration can't be written, or the binary can't be started or
+    ///         isn't listening in time.
+    pub async fn start_centrifugo(binary: &Path) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| format!("creating a data directory: {e}"))?;
+        let port = free_port()?;
+        let config = dir.path().join("centrifugo.json");
+        std::fs::write(&config, crate::centrifugo::config(port))
+            .map_err(|e| format!("writing the Centrifugo configuration: {e}"))?;
+        let args = vec!["--config".to_string(), config.display().to_string()];
+        Self::launch(binary, args, Vec::new(), port, dir).await
+    }
+
+    /// Starts Soketi on a free local port, with its default app allowed to send client events
+    /// at any rate.
+    ///
+    /// Soketi is a Node.js program, so it gets this process's `PATH` to find `node`, which
+    /// must be a version its WebSocket library supports (Node 18). Its metrics server, which
+    /// would otherwise take a fixed port, gets a free one too.
+    ///
+    /// Args:
+    ///     binary: Path to the `soketi` executable.
+    ///
+    /// Returns:
+    ///     The running server.
+    ///
+    /// Raises:
+    ///     String: When the binary can't be started or isn't listening in time.
+    pub async fn start_soketi(binary: &Path) -> Result<Self, String> {
+        let dir = tempfile::tempdir().map_err(|e| format!("creating a data directory: {e}"))?;
+        let port = free_port()?;
+        let metrics_port = free_port()?;
+        let env = vec![
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_default(),
+            ),
+            ("SOKETI_PORT".to_string(), port.to_string()),
+            (
+                "SOKETI_METRICS_SERVER_PORT".to_string(),
+                metrics_port.to_string(),
+            ),
+            (
+                "SOKETI_DEFAULT_APP_ENABLE_CLIENT_MESSAGES".to_string(),
+                "true".to_string(),
+            ),
+            (
+                "SOKETI_DEFAULT_APP_MAX_CLIENT_EVENTS_PER_SECOND".to_string(),
+                "1000000000".to_string(),
+            ),
+        ];
+        let args = vec!["start".to_string()];
+        Self::launch(binary, args, env, port, dir).await
+    }
+
     /// Starts a broker and waits until it accepts connections.
     ///
     /// Args:
