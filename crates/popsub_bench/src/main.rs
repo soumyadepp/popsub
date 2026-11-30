@@ -14,6 +14,7 @@ mod pusher;
 mod report;
 mod scenario;
 mod server;
+mod summary;
 #[cfg(test)]
 mod tests;
 
@@ -57,6 +58,11 @@ struct Options {
     /// Payload size in bytes.
     #[arg(long, default_value_t = 128)]
     payload: usize,
+
+    /// How many times to run each scenario. With more than one, every number reported is the
+    /// median of the runs, and two more columns show how far the runs disagreed.
+    #[arg(long, default_value_t = 1)]
+    runs: usize,
 
     /// Run only this scenario; repeat to run several.
     #[arg(long = "scenario")]
@@ -144,7 +150,7 @@ fn chosen(only: &[String]) -> Result<Vec<Scenario>, String> {
         .collect())
 }
 
-/// Runs the chosen scenarios and prints the results.
+/// Runs the chosen scenarios, each `--runs` times, and prints the results.
 ///
 /// Args:
 ///     options: The parsed command line.
@@ -175,15 +181,27 @@ async fn bench(options: Options) -> Result<Vec<ScenarioResult>, String> {
         warmup: Duration::from_secs(options.warmup),
         duration: Duration::from_secs(options.duration.max(1)),
         payload_bytes: options.payload,
+        runs: options.runs.max(1),
     };
     eprintln!("machine: {}", report::machine());
     eprintln!("target:  {}", target.label());
     eprintln!("server:  {}", run_options.binary.display());
     let mut results = Vec::new();
     for scenario in &chosen {
-        server::settle_disk();
-        eprintln!("running {}: {}", scenario.name, scenario.about);
-        results.push(run(scenario, &run_options).await?);
+        let mut runs = Vec::with_capacity(run_options.runs);
+        for attempt in 1..=run_options.runs {
+            server::settle_disk();
+            if run_options.runs > 1 {
+                eprintln!(
+                    "running {} ({attempt} of {}): {}",
+                    scenario.name, run_options.runs, scenario.about
+                );
+            } else {
+                eprintln!("running {}: {}", scenario.name, scenario.about);
+            }
+            runs.push(run(scenario, &run_options).await?);
+        }
+        results.extend(summary::combine(runs));
     }
     print!("{}", report::text_table(&results));
     for line in report::notes(&results) {

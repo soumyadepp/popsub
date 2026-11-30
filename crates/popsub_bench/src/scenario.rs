@@ -444,6 +444,20 @@ pub struct GroupResult {
     pub errors: u64,
     /// Whether every publish reached every counted subscriber by the end of the drain.
     pub complete: bool,
+    /// How far repeated runs disagreed, when the scenario ran more than once.
+    pub spread: Option<Spread>,
+}
+
+/// How far repeated runs of a group disagreed, each as the largest run minus the smallest over
+/// the median.
+#[derive(Debug, Clone, Copy)]
+pub struct Spread {
+    /// The range of deliveries a second, as a percentage of the median. `None` when the group
+    /// delivered nothing.
+    pub deliveries_percent: Option<f64>,
+    /// The range of the 99th percentile delivery time, as a percentage of the median. `None`
+    /// when the group has no latency readings.
+    pub p99_percent: Option<f64>,
 }
 
 /// What was measured for one scenario.
@@ -478,6 +492,8 @@ pub struct RunOptions {
     pub duration: Duration,
     /// The payload's length in bytes.
     pub payload_bytes: usize,
+    /// How many times each scenario runs. The report shows medians when it is more than one.
+    pub runs: usize,
 }
 
 /// The scenarios, in the order they run.
@@ -926,6 +942,7 @@ async fn run_load(scenario: &Scenario, options: &RunOptions) -> Result<ScenarioR
             }),
             errors,
             complete: totals[index].received.load(Ordering::Relaxed) >= owed(&totals[index], group),
+            spread: None,
         });
     }
     drop(finished);
@@ -1076,6 +1093,7 @@ async fn run_replay(
             latency: None,
             errors: 0,
             complete: received == last_seq,
+            spread: None,
         }],
         server_cores: cores(server_before, server_after, seconds),
         loadgen_cores: cores(own_before, own_after, seconds),

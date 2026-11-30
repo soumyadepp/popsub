@@ -4,13 +4,14 @@
 
 ## Files
 
-- `src/main.rs`: the CLI (`--target`, `--scenario`, `--list`, `--duration`, `--warmup`, `--payload`, `--backend`, `--server`, `--markdown`).
+- `src/main.rs`: the CLI (`--target`, `--scenario`, `--list`, `--runs`, `--duration`, `--warmup`, `--payload`, `--backend`, `--server`, `--markdown`).
 - `src/scenario.rs`: `scenarios()`, the list; `Group` and `Scenario`, which describe a load; `Target` and which scenarios it `supports`; `run_load` (a steady load for a fixed window) and `run_replay` (store, restart, read back).
 - `src/load.rs`: everything that is the same for every broker. `pace` drives a publisher in three modes (`Mode::FlatOut`, `Mode::Rate`, `Mode::Confirmed`) through an `Outlet`; `SubscriberStats::delivery` counts and times a message; the `Clock`, the measurement `Window` and the payload `stamp`.
 - `src/popsub.rs`, `src/nats.rs`, `src/mqtt.rs`, `src/centrifugo.rs`, `src/pusher.rs` (Soketi): one wire each. An `Outlet` that writes a publish, a `publish` that runs `pace` and counts confirmations, and a `subscribe` that reads deliveries.
 - `src/conn.rs`: PopSub connection setup: `login`, `open`, `subscribe`, `create_account`.
 - `src/server.rs`: `ServerProcess` (start PopSub, NATS, Mosquitto, Centrifugo or Soketi; restart; kill on drop) and CPU and memory readings of a process.
-- `src/report.rs`: the text table, the Markdown table and the notes.
+- `src/summary.rs`: `combine`, which turns `--runs` repeats of a scenario into one result of medians with a `Spread` per group.
+- `src/report.rs`: the text table, the Markdown table and the notes. The range columns appear only when a group has a `Spread`.
 - `src/tests.rs`: unit tests for the parts that don't need a server.
 
 ## Rules
@@ -34,4 +35,5 @@
 - `make bench` builds the release binaries, raises the open file limit and runs everything (about six minutes).
 - `make bench BENCH="--target nats"` runs the comparable scenarios against `nats-server`. The other targets are `nats-jetstream`, `mosquitto`, `centrifugo` and `soketi`; each needs its server installed (Soketi with Node 18 first on `PATH`).
 - `make bench BENCH="--scenario one-topic --scenario fanout-100"` runs some. `target/release/popsub-bench --list` names them.
+- `make bench BENCH="--runs 3"` runs each scenario three times and reports medians and how far the runs disagreed.
 - Quit other heavy programs first. The load generator shares the machine with the server.

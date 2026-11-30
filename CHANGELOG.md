@@ -11,6 +11,10 @@ Each release lists what changed for people running the server and people using a
 - Topics no longer wait for each other to deliver. Each topic's subscriptions have their own lock under the broker lock, so writers for different topics fan out at the same time, and acknowledgements on one topic don't wait for another topic's delivery. Connects, disconnects and subscription changes still pause every topic briefly.
 - Topics nobody uses no longer hold memory for the life of the process. After `broker.topic_idle_secs` (5 minutes by default) without work, a topic's write buffers and file are freed, and with no subscribers its writer stops and the broker forgets it. It picks up where it left off on the next publish or subscribe. Set `0` to keep every topic, as before.
 
+### Tools
+
+- `popsub-bench --runs 3` runs each scenario three times and reports the median of every number, with two columns for how far the runs disagreed on deliveries a second and the 99th percentile.
+
 ## [0.4.0] - 2026-11-29
 
 What a small app needs to run PopSub in production: tokens from your own backend, a limit on the topics one account can create, live backups with tested upgrades, and a security policy with fuzzed parsers. One behaviour changes on upgrade; read "Upgrading from 0.3.0" first.
