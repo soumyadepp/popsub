@@ -622,6 +622,7 @@ Every server in one session, one after another, on the build with a lock per top
 make bench
 make bench BENCH="--scenario one-topic --scenario fanout-100"
 make bench BENCH="--target nats-jetstream"
+make bench BENCH="--runs 3"
 target/release/popsub-bench --list
 ```
 
@@ -629,6 +630,7 @@ target/release/popsub-bench --list
 - `--target nats`, `nats-jetstream`, `mosquitto`, `centrifugo` or `soketi` runs the comparable scenarios against that server, which must be installed. Pass `--server` with its path if it isn't on `PATH`. Soketi is a Node.js program whose WebSocket library needs Node 18: run the benchmark with Node 18 first on `PATH`.
 - `--server path/to/popsub` measures another build, such as the previous release.
 - `--duration`, `--warmup` and `--payload` change the window and payload size. `--backend memory` runs PopSub on the memory backend.
+- `--runs 3` runs each scenario three times in a row. Every number in the table is then the median of the runs, and two more columns show how far the runs disagreed: `deliveries range %` and `p99 range %`, each the largest run minus the smallest as a percentage of the median. A run stopped at the memory limit is left out of the medians when another run finished.
 - `--markdown results.md` also writes the results as a Markdown table.
 - Quit other heavy programs first, plug the machine in, keep it awake, and run the full set on a rested disk. The load generator and the broker share the machine.
 

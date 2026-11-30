@@ -20,8 +20,40 @@ const HEADINGS: [&str; 12] = [
     "loadgen cores",
 ];
 
+/// The extra column headings when each scenario ran more than once.
+const SPREAD_HEADINGS: [&str; 2] = ["deliveries range %", "p99 range %"];
+
 /// How many of the leading columns hold text and are aligned left.
 const TEXT_COLUMNS: usize = 4;
+
+/// Says whether any group carries a spread from repeated runs.
+///
+/// Args:
+///     results: Every scenario's measurements.
+///
+/// Returns:
+///     True when the tables need the range columns.
+fn has_spread(results: &[ScenarioResult]) -> bool {
+    results
+        .iter()
+        .flat_map(|result| &result.groups)
+        .any(|group| group.spread.is_some())
+}
+
+/// Lists the column headings for a set of results.
+///
+/// Args:
+///     results: Every scenario's measurements.
+///
+/// Returns:
+///     `HEADINGS`, followed by `SPREAD_HEADINGS` when the scenarios ran more than once.
+fn headings(results: &[ScenarioResult]) -> Vec<&'static str> {
+    let mut all = HEADINGS.to_vec();
+    if has_spread(results) {
+        all.extend(SPREAD_HEADINGS);
+    }
+    all
+}
 
 /// Formats a count with thousands separators.
 ///
@@ -53,16 +85,28 @@ fn optional(value: Option<f64>) -> String {
     value.map_or_else(|| "-".to_string(), |v| format!("{v:.2}"))
 }
 
+/// Formats an optional percentage to one decimal place.
+///
+/// Args:
+///     value: The percentage, if there is one.
+///
+/// Returns:
+///     The number, or `-` when it is missing.
+fn percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+}
+
 /// Builds one table row for a group.
 ///
 /// Args:
 ///     result: The scenario the group belongs to.
 ///     group: The group's measurements.
+///     spread: Whether to add the range columns.
 ///
 /// Returns:
-///     The cells, in the order of `HEADINGS`.
-fn row(result: &ScenarioResult, group: &GroupResult) -> Vec<String> {
-    vec![
+///     The cells, in the order of `headings`.
+fn row(result: &ScenarioResult, group: &GroupResult, spread: bool) -> Vec<String> {
+    let mut cells = vec![
         result.name.to_string(),
         group.label.to_string(),
         group.load.clone(),
@@ -77,7 +121,12 @@ fn row(result: &ScenarioResult, group: &GroupResult) -> Vec<String> {
             .server_rss_mib
             .map_or_else(|| "-".to_string(), |mib| format!("{mib:.0}")),
         optional(result.loadgen_cores),
-    ]
+    ];
+    if spread {
+        cells.push(percent(group.spread.and_then(|s| s.deliveries_percent)));
+        cells.push(percent(group.spread.and_then(|s| s.p99_percent)));
+    }
+    cells
 }
 
 /// Lists what went wrong in a run, if anything.
@@ -130,18 +179,20 @@ pub fn notes(results: &[ScenarioResult]) -> Vec<String> {
 /// Returns:
 ///     The table, one line per group, ending with a newline.
 pub fn text_table(results: &[ScenarioResult]) -> String {
+    let headings = headings(results);
+    let spread = has_spread(results);
     let mut rows = vec![
-        HEADINGS
+        headings
             .iter()
             .map(|h| (*h).to_string())
             .collect::<Vec<_>>(),
     ];
     for result in results {
         for group in &result.groups {
-            rows.push(row(result, group));
+            rows.push(row(result, group, spread));
         }
     }
-    let widths: Vec<usize> = (0..HEADINGS.len())
+    let widths: Vec<usize> = (0..headings.len())
         .map(|column| rows.iter().map(|r| r[column].len()).max().unwrap_or(0))
         .collect();
     let mut out = String::new();
@@ -219,11 +270,20 @@ pub fn markdown(results: &[ScenarioResult], options: &RunOptions) -> String {
         options.duration.as_secs(),
         options.warmup.as_secs()
     ));
-    out.push_str(&format!("- Payload: {} bytes\n\n", options.payload_bytes));
-    out.push_str(&format!("| {} |\n", HEADINGS.join(" | ")));
+    out.push_str(&format!("- Payload: {} bytes\n", options.payload_bytes));
+    if options.runs > 1 {
+        out.push_str(&format!(
+            "- Runs: {} of each scenario. Every number is the median of the runs. A range is the largest run minus the smallest, as a percentage of the median.\n",
+            options.runs
+        ));
+    }
+    out.push('\n');
+    let headings = headings(results);
+    let spread = has_spread(results);
+    out.push_str(&format!("| {} |\n", headings.join(" | ")));
     out.push_str(&format!(
         "|{}|\n",
-        HEADINGS
+        headings
             .iter()
             .enumerate()
             .map(|(column, _)| if column < TEXT_COLUMNS { "---" } else { "---:" })
@@ -232,7 +292,7 @@ pub fn markdown(results: &[ScenarioResult], options: &RunOptions) -> String {
     ));
     for result in results {
         for group in &result.groups {
-            out.push_str(&format!("| {} |\n", row(result, group).join(" | ")));
+            out.push_str(&format!("| {} |\n", row(result, group, spread).join(" | ")));
         }
     }
     let notes = notes(results);

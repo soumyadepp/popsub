@@ -1,6 +1,6 @@
 //! Unit tests for the parts of the benchmark that don't need a server: frame templates, the
-//! measurement window, CPU time parsing, the report's formatting, and reading the Centrifugo
-//! and Pusher wires.
+//! measurement window, CPU time parsing, the report's formatting, combining repeated runs, and
+//! reading the Centrifugo and Pusher wires.
 
 use popsub_protocol::{ClientFrame, ClientMessage, RequestId};
 
@@ -10,9 +10,10 @@ use crate::mqtt::{publish_parts, push_remaining_length};
 use crate::nats::{message_length, subject};
 use crate::popsub::PublishTemplate;
 use crate::pusher::{auth, channel, event_data};
-use crate::report::thousands;
-use crate::scenario::scenarios;
+use crate::report::{text_table, thousands};
+use crate::scenario::{GroupResult, Latency, ScenarioResult, scenarios};
 use crate::server::{parse_cputime, parse_proc_stat};
+use crate::summary::{combine, median, range_percent};
 
 /// A rendered publish is a frame the protocol crate reads back with the same fields.
 #[test]
@@ -180,4 +181,108 @@ fn pusher_client_events_yield_their_data() {
         r#"{"event":"client-msg","channel":"private-bench-a","data":"000000000000000042xxx"}"#;
     assert_eq!(event_data(event), Some(&b"000000000000000042xxx"[..]));
     assert_eq!(event_data(r#"{"event":"pusher:ping","data":{}}"#), None);
+}
+
+/// Builds one run's result for a single-group scenario.
+///
+/// Args:
+///     deliveries: Deliveries a second.
+///     p99_ms: The 99th percentile delivery time.
+///     errors: Error frames seen.
+///     complete: Whether every publish arrived.
+///
+/// Returns:
+///     A result named `one-topic` with one group and fixed CPU and memory readings.
+fn one_run(deliveries: f64, p99_ms: f64, errors: u64, complete: bool) -> ScenarioResult {
+    ScenarioResult {
+        name: "one-topic",
+        groups: vec![GroupResult {
+            label: "all",
+            load: "1 topic".to_string(),
+            mode: "confirmed".to_string(),
+            publishes_per_sec: deliveries,
+            deliveries_per_sec: deliveries,
+            latency: Some(Latency {
+                p50_ms: p99_ms / 10.0,
+                p99_ms,
+                max_ms: p99_ms * 2.0,
+            }),
+            errors,
+            complete,
+            spread: None,
+        }],
+        server_cores: Some(deliveries / 1_000.0),
+        loadgen_cores: Some(1.0),
+        server_rss_mib: Some(100.0),
+        notes: vec![format!("one-topic: delivered {deliveries}.")],
+    }
+}
+
+/// The median is the middle reading, or the mean of the two middle ones, and missing for none.
+#[test]
+fn median_takes_the_middle_reading() {
+    assert_eq!(median(&[3.0, 1.0, 2.0]), Some(2.0));
+    assert_eq!(median(&[4.0, 1.0, 3.0, 2.0]), Some(2.5));
+    assert_eq!(median(&[]), None);
+}
+
+/// The range is the largest minus the smallest over the median, and missing for one reading or a zero median.
+#[test]
+fn range_percent_is_relative_to_the_median() {
+    assert_eq!(range_percent(&[90.0, 100.0, 110.0]), Some(20.0));
+    assert_eq!(range_percent(&[100.0]), None);
+    assert_eq!(range_percent(&[0.0, 0.0, 0.0]), None);
+}
+
+/// Combining runs takes the median of every number, adds up errors and keeps every run's notes.
+#[test]
+fn combining_runs_takes_medians() {
+    let combined = combine(vec![
+        one_run(1_000.0, 2.0, 0, true),
+        one_run(3_000.0, 9.0, 1, true),
+        one_run(2_000.0, 4.0, 2, false),
+    ])
+    .unwrap();
+    let group = &combined.groups[0];
+    assert_eq!(group.deliveries_per_sec, 2_000.0);
+    assert_eq!(group.latency.unwrap().p99_ms, 4.0);
+    assert_eq!(group.latency.unwrap().max_ms, 8.0);
+    assert_eq!(group.errors, 3);
+    assert!(!group.complete);
+    assert_eq!(combined.server_cores, Some(2.0));
+    let spread = group.spread.unwrap();
+    assert_eq!(spread.deliveries_percent, Some(100.0));
+    assert_eq!(spread.p99_percent, Some(175.0));
+    assert_eq!(combined.notes.len(), 3);
+    assert!(combined.notes[1].starts_with("run 2 of 3: "));
+}
+
+/// A run stopped at the memory limit is left out of the medians when other runs finished.
+#[test]
+fn a_stopped_run_is_left_out_of_the_medians() {
+    let mut stopped = one_run(0.0, 0.0, 0, true);
+    stopped.groups.clear();
+    stopped.server_rss_mib = Some(9_000.0);
+    let combined = combine(vec![
+        one_run(1_000.0, 2.0, 0, true),
+        stopped,
+        one_run(3_000.0, 4.0, 0, true),
+    ])
+    .unwrap();
+    assert_eq!(combined.groups[0].deliveries_per_sec, 2_000.0);
+    assert_eq!(combined.server_rss_mib, Some(100.0));
+}
+
+/// A single run passes through unchanged, so the table has no range columns.
+#[test]
+fn one_run_has_no_range_columns() {
+    let single = combine(vec![one_run(1_000.0, 2.0, 0, true)]).unwrap();
+    assert!(single.groups[0].spread.is_none());
+    assert!(!text_table(&[single]).contains("range %"));
+    let repeated = combine(vec![
+        one_run(1_000.0, 2.0, 0, true),
+        one_run(1_100.0, 2.2, 0, true),
+    ])
+    .unwrap();
+    assert!(text_table(&[repeated]).contains("deliveries range %"));
 }
