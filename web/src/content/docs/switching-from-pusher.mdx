@@ -26,7 +26,7 @@ or per connection.
 | An event name on a channel | Part of the topic (`orders/42/shipped`) or a field in the message |
 | A private channel, signed by your auth endpoint | A token your backend signs, listing the topics the user may read and write |
 | Client events (`client-*`) | A `publish` grant in the user's token |
-| Triggering from your server | Publishing from your backend with a client library |
+| Triggering from your server | One `POST /v1/publish` from your backend, or a client library |
 | `channel.bind(...)` | `for await (const message of subscription)` |
 | A user reconnects and misses what happened | A session name: the client resumes from where it left off |
 
@@ -34,8 +34,6 @@ or per connection.
 
 <Aside type="caution" title="Check these before you start">
   - Presence channels (who's online) aren't built yet.
-  - There's no HTTP API for publishing. Your backend publishes with a client library instead,
-    in TypeScript, Python, Go or Rust.
   - There are no webhooks for channels becoming occupied or vacated.
   - PopSub runs on one server. You can back it up while it runs.
 </Aside>
@@ -50,7 +48,8 @@ or per connection.
    approves one channel at a time; the token lists every topic the user may use.
 4. In the client, give it a token provider that calls your new endpoint, and subscribe to topics
    where you used to bind to channel events. Set a `sessionId` so users catch up after a drop.
-5. In your backend, publish with a client library where you used to call Pusher's `trigger`.
+5. In your backend, publish [over HTTP](/examples/publish-from-backend/#over-http) or with a client
+   library where you used to call Pusher's `trigger`.
 6. Publish to both for a while, then turn Pusher off.
 
 ## Before and after, in the browser
